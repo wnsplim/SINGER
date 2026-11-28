@@ -149,27 +149,19 @@ def calculate_diversity(vcf_prefix, blocks, mask_n=None, mask_p=None, chrom=None
 def read_tip_ages(tip_ages_file, vcf_prefix, ploidy):
     names = vcf_io.sample_names(vcf_prefix)
     n = ploidy*len(names)
-    rows = []
-    ncol = None
+    by_name = {}
     with open(tip_ages_file) as f:
         for lineno, line in enumerate(f, 1):
             parts = line.split()
             if not parts or parts[0].startswith('#'):
                 continue
-            if ncol is None:
-                ncol = len(parts)
-            if len(parts) != ncol or ncol > 2:
-                raise ValueError(f"tip_ages line {lineno}: expected 1 column (ages in VCF sample order) or 2 columns (name age)")
-            rows.append((parts[0] if ncol == 2 else None, float(parts[-1])))
-    if len(rows) != len(names):
-        raise ValueError(f"tip_ages has {len(rows)} rows for {len(names)} samples in the VCF")
-    if ncol == 1:
-        return [rows[i//ploidy][1] for i in range(n)]
-    by_name = {}
-    for name, age in rows:
-        if name in by_name:
-            raise ValueError(f"tip_ages: duplicate name {name!r}")
-        by_name[name] = age
+            if len(parts) != 2:
+                raise ValueError(f"tip_ages line {lineno}: expected 2 columns (name age)")
+            if parts[0] in by_name:
+                raise ValueError(f"tip_ages: duplicate name {parts[0]!r}")
+            by_name[parts[0]] = float(parts[1])
+    if len(by_name) != len(names):
+        raise ValueError(f"tip_ages has {len(by_name)} rows for {len(names)} samples in the VCF")
     ages = []
     for i in range(n):
         if names[i//ploidy] not in by_name:

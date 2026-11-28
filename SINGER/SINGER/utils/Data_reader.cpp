@@ -313,8 +313,7 @@ vector<double> Data_reader::read_tip_ages(const string &filename) {
     }
     vector<string> names = sample_names();
     int n = ploidy*(int) names.size();
-    vector<pair<string, double>> rows;
-    int ncol = 0;
+    map<string, double> by_name;
     string line;
     while (getline(fin, line)) {
         istringstream iss(line);
@@ -326,41 +325,28 @@ vector<double> Data_reader::read_tip_ages(const string &filename) {
         if (parts.empty() or parts[0][0] == '#') {
             continue;
         }
-        if (ncol == 0) {
-            ncol = (int) parts.size();
-        }
-        if ((int) parts.size() != ncol or ncol > 2) {
-            cerr << "tip ages file: expected 1 column (ages in VCF sample order) or 2 columns (name age)" << endl;
+        if (parts.size() != 2) {
+            cerr << "tip ages file: expected 2 columns (name age)" << endl;
             exit(1);
         }
-        rows.push_back({ncol == 2 ? parts[0] : "", stod(parts.back())});
+        if (by_name.count(parts[0]) > 0) {
+            cerr << "tip ages file: duplicate name " << parts[0] << endl;
+            exit(1);
+        }
+        by_name[parts[0]] = stod(parts[1]);
     }
-    if (rows.size() != names.size()) {
-        cerr << "tip ages file has " << rows.size() << " rows for " << names.size() << " samples in the VCF" << endl;
+    if (by_name.size() != names.size()) {
+        cerr << "tip ages file has " << by_name.size() << " rows for " << names.size() << " samples in the VCF" << endl;
         exit(1);
     }
     vector<double> ages(n, 0.0);
-    if (ncol == 1) {
-        for (int i = 0; i < n; i++) {
-            ages[i] = rows[i/ploidy].second;
+    for (int i = 0; i < n; i++) {
+        auto it = by_name.find(names[i/ploidy]);
+        if (it == by_name.end()) {
+            cerr << "tip ages file has no row for " << names[i/ploidy] << endl;
+            exit(1);
         }
-    } else {
-        map<string, double> by_name;
-        for (auto &r : rows) {
-            if (by_name.count(r.first) > 0) {
-                cerr << "tip ages file: duplicate name " << r.first << endl;
-                exit(1);
-            }
-            by_name[r.first] = r.second;
-        }
-        for (int i = 0; i < n; i++) {
-            auto it = by_name.find(names[i/ploidy]);
-            if (it == by_name.end()) {
-                cerr << "tip ages file has no row for " << names[i/ploidy] << endl;
-                exit(1);
-            }
-            ages[i] = it->second;
-        }
+        ages[i] = it->second;
     }
     return ages;
 }

@@ -106,22 +106,12 @@ For data sets containing samples from different time points (e.g., ancient DNA),
 path_to_singer/singer_master -m mutation_rate -input input.vcf.gz -output prefix_of_output_file -start 0 -end 1e6 -tip_ages ages.txt -g 29
 ```
 
-The tip ages file can be given in two formats, with the column count detected automatically. Ages are in calendar years before present, one per sample in the VCF (applied to both haplotypes of a diploid sample).
-
-With **two columns** (`name  calendar_age_BP`), each age is matched by `name` to a sample name in the VCF header. Example:
+The tip ages file has two columns (`name  calendar_age_BP`). Ages are in calendar years before present, one per sample in the VCF (applied to both haplotypes of a diploid sample). Each age is matched by `name` to a sample name in the VCF header. Example:
 
 ```
 tsk_0    0
 tsk_1    3500
 tsk_2    8000
-```
-
-With **one column**, give ages positionally in VCF sample order. The same three samples:
-
-```
-0
-3500
-8000
 ```
 
 ### Running SINGER for a long chromosome
