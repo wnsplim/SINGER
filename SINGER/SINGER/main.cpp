@@ -44,12 +44,15 @@ int main(int argc, const char * argv[]) {
     string r_value = "", m_value = "";
     double penalty = 1;
     double polar = 0.5;
+    string model_name = "CFN";
+    int gamma_k = 1;
+    bool augment = false;
+    bool pruning = false;
     int burnin = 2000;
     int thin_log = -1;
     int thin_log_pos = 100;
-    int scaling_rep = 1;
+    int scaling_rep = -1;
     int scaling_bin = 100;
-    int mapping_rep = 1;
     double epsilon_hmm = 0.1;
     double epsilon_psmc = 1.0/5;
     int ploidy = 2;
@@ -298,22 +301,6 @@ int main(int argc, const char * argv[]) {
                 exit(1);
             }
         }
-        else if (arg == "-mapping_rep") {
-            if (i + 1 >= n_args || args[i+1][0] == '-') {
-                cerr << "Error: -mapping_rep flag cannot be empty. " << endl;
-                exit(1);
-            }
-            try {
-                mapping_rep = stoi(args[++i]);
-            } catch (const invalid_argument&) {
-                cerr << "Error: -mapping_rep flag expects a number. " << endl;
-                exit(1);
-            }
-            if (mapping_rep < 0) {
-                cerr << "Error: -mapping_rep must be at least 0. " << endl;
-                exit(1);
-            }
-        }
         else if (arg == "-scaling_bin") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
                 cerr << "Error: -scaling_bin flag cannot be empty. " << endl;
@@ -384,6 +371,47 @@ int main(int argc, const char * argv[]) {
                 exit(1);
             }
             input_filename = args[++i];
+        }
+        else if (arg == "-model") {
+            if (i + 1 >= n_args || args[i+1][0] == '-') {
+                cerr << "Error: -model flag expects CFN, JC, K80, F81, HKY or GTR. " << endl;
+                exit(1);
+            }
+            model_name = args[++i];
+            if (model_name != "CFN" and model_name != "JC" and model_name != "K80" and model_name != "F81" and model_name != "HKY" and model_name != "GTR") {
+                cerr << "Error: -model flag expects CFN, JC, K80, F81, HKY or GTR. " << endl;
+                exit(1);
+            }
+        }
+        else if (arg == "-gamma") {
+            if (i + 1 >= n_args || args[i+1][0] == '-') {
+                cerr << "Error: -gamma flag expects the number of rate categories. " << endl;
+                exit(1);
+            }
+            try {
+                gamma_k = stoi(args[++i]);
+            } catch (...) {
+                cerr << "Error: -gamma flag expects a number. " << endl;
+                exit(1);
+            }
+            if (gamma_k < 0) {
+                cerr << "Error: -gamma must be 0 or at least 1. " << endl;
+                exit(1);
+            }
+        }
+        else if (arg == "-augment") {
+            if (i + 1 < n_args && args[i+1][0] != '-') {
+                cerr << "Error: -augment flag doesn't take any value. " << endl;
+                exit(1);
+            }
+            augment = true;
+        }
+        else if (arg == "-pruning") {
+            if (i + 1 < n_args && args[i+1][0] != '-') {
+                cerr << "Error: -pruning flag doesn't take any value. " << endl;
+                exit(1);
+            }
+            pruning = true;
         }
         else if (arg == "-output") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
@@ -492,6 +520,9 @@ int main(int argc, const char * argv[]) {
     if (thin_log < 0) {
         thin_log = max(1, (int) round(spacing/100.0));
     }
+    if (scaling_rep < 0) {
+        scaling_rep = model_name == "CFN" ? 1 : 0;
+    }
     Sampler sampler;
     sampler.thin_log = thin_log;
     sampler.thin_log_pos = thin_log_pos;
@@ -500,10 +531,58 @@ int main(int argc, const char * argv[]) {
     sampler.scaling_rep = scaling_rep;
     Threader_smc::no_data = no_data;
     sampler.scaling_bin = scaling_bin;
-    sampler.mapping_rep = mapping_rep;
     sampler.set_precision(epsilon_hmm, epsilon_psmc);
     sampler.set_input_file_prefix(input_filename);
     sampler.set_output_file_prefix(output_prefix);
+    auto refuse = [](const string &message) {
+        cerr << "Error: " << message << endl;
+        exit(1);
+    };
+    auto given_flag = [&](const string &flag) { return find(args.begin(), args.end(), flag) != args.end(); };
+    bool alignment = sampler.data.is_alignment();
+    bool four_state = model_name != "CFN";
+    if (alignment) {
+        if (!four_state) {
+            refuse("an alignment input needs -model JC, K80, F81, HKY or GTR. ");
+        }
+        if (ploidy == 2 and given_flag("-ploidy")) {
+            refuse("each sequence of an alignment is one haplotype, so -ploidy 2 applies to VCF input only. ");
+        }
+        ploidy = 1;
+        for (string flag : {"-mask_n", "-mask_p", "-chrom", "-chrom_n", "-chrom_p", "-phase", "-genotype_lik", "-genotype_calls"}) {
+            if (given_flag(flag)) {
+                refuse(flag + " applies to VCF input only. ");
+            }
+        }
+    } else if (model_name == "F81" or model_name == "HKY" or model_name == "GTR") {
+        refuse("a VCF has no bases at its invariant sites, which F81, HKY and GTR need for the base frequencies; a VCF input takes -model CFN, JC or K80. ");
+    }
+    if (four_state) {
+        for (string flag : {"-polar", "-penalty"}) {
+            if (given_flag(flag)) {
+                refuse(flag + " applies to the CFN model only. ");
+            }
+        }
+        if (genotype_lik or phase) {
+            refuse("-genotype_lik and -phase apply to the CFN model only. ");
+        }
+        if (augment and pruning) {
+            refuse("-augment and -pruning cannot be given together. ");
+        }
+        if (augment and gamma_k > 1) {
+            refuse("-augment takes -gamma 0 or 1. ");
+        }
+        if (pruning and gamma_k == 0) {
+            refuse("-pruning takes -gamma 1 or more. ");
+        }
+    } else {
+        for (string flag : {"-augment", "-gamma"}) {
+            if (given_flag(flag)) {
+                refuse(flag + " applies to JC, K80, F81, HKY and GTR. ");
+            }
+        }
+    }
+    augment = four_state and !pruning and gamma_k <= 1;
     sampler.Ne = ploidy*Ne;
     sampler.recomb_rate = r*sampler.Ne;
     sampler.mut_rate = m*sampler.Ne;
@@ -535,10 +614,13 @@ int main(int argc, const char * argv[]) {
             }
         }
     }
+    sampler.model_name = model_name;
+    sampler.gamma_k = gamma_k;
     sampler.ploidy = ploidy;
     if (tip_ages_file.size() > 0) {
         sampler.read_tip_ages(tip_ages_file, g);
     }
+    sampler.augment = augment;
     sampler.random_seed = seed;
     sampler.seed_given = seed_given;
     sampler.start = start_pos;

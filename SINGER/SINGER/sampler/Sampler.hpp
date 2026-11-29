@@ -35,6 +35,7 @@ public:
     double end = 0;
     double sequence_length = 0;
     ARG arg;
+    bool augment = false;
     int ploidy = 2;
     vector<double> tip_times = {};
     double tip_offset = 0;
@@ -46,7 +47,9 @@ public:
     double polar = 0.99;
     int scaling_rep = 5;
     int scaling_bin = 100;
-    int mapping_rep = 1;
+    Site_model model;
+    string model_name = "CFN";
+    int gamma_k = 1;
     int sample_index = 0;
     int thin_log = 0;
     int thin_log_pos = 100;
@@ -79,7 +82,19 @@ public:
 
     void load_data(double start_pos, double end_pos);
 
+    void set_model();
+
     void load_states(vector<Node *> &leaves);
+
+    void update_model(const function<double()> &log_likelihood, int repeats, bool substitution, bool alpha);
+
+    void update_model();
+
+    void set_augment();
+
+    void start_model(bool resume);
+
+    void write_model();
 
     void set_missing(vector<Node *> &leaves);
 

@@ -22,7 +22,7 @@ The Python scripts read a `.bcf` input through `bcftools`, which must then be on
 
 ## Input and output
 
-SINGER takes a **.vcf**, **.vcf.gz** or **.bcf** file and outputs a **.trees** file in tskit format. Only single-nucleotide variants are used; other records (indels, structural variants, multi-allelic sites) are skipped, and regions covered by deletions are masked. The branch length should be interpreted with units of generations (unless explicit generation time is provided via the -g flag), for example, for *Homo sapiens*, you would need to multiply that by 28 to convert to units of years. There will also be a **.log** file with the summary statistics of the MCMC iterations.
+SINGER takes a **.vcf**, **.vcf.gz** or **.bcf** file and outputs a **.trees** file in tskit format. Only single-nucleotide variants are used; other records (indels, structural variants, multi-allelic sites) are skipped, and regions covered by deletions are masked. The branch length should be interpreted with units of generations (unless explicit generation time is provided via the -g flag), for example, for *Homo sapiens*, you would need to multiply that by 28 to convert to units of years. There will also be a **.log** file with the summary statistics of the MCMC iterations. SINGER also takes a sequence alignment in **FASTA**, **PHYLIP** or **NEXUS** format, with `-model JC`, `K80`, `F81`, `HKY` or `GTR` (see `-model`).
 
 ## Basic usage
 
@@ -43,8 +43,8 @@ The required flags include:
 |flag|required?|details|  
 |-------------------|-----|---|  
 |**-m**|required|per base pair per generation mutation rate: a number, or the name of a rate map file (see [Rate maps](#rate-maps))|
-|**-input**|required|input file: .vcf, .vcf.gz or .bcf. Without `-genotype_lik` or `-phase`, an unphased heterozygous genotype counts as missing for its sample.|
-|**-output**|required|prefix of the output .trees file name| 
+|**-input**|required|input file: .vcf, .vcf.gz or .bcf, or an alignment in FASTA, PHYLIP or NEXUS format. Without `-genotype_lik` or `-phase`, an unphased heterozygous genotype counts as missing for its sample.|
+|**-output**|required|prefix of the output files| 
 |**-start**|required|start position of the region| 
 |**-end**|required|end position of the region. SINGER reads the records with -start ≤ POS < -end.| 
 
@@ -63,7 +63,10 @@ The optional flags include:
 |**-polar**|optional|the probability of correct polarization, default at 0.5 for unpolarized data, please use 0.99 for polarized data|
 |**-scaling_rep**|optional|the number of ARG rescaling rounds applied to a copy of each written posterior sample, default at 1; the rescaled node times are written to the sample file. Set to 0 to disable rescaling|
 |**-scaling_bin**|optional|the number of time bins used for ARG rescaling, default at 100|
-|**-mapping_rep**|optional|the number of stochastic mapping draws written for each posterior sample, default at 1. Each draw is written to the sample file. With 0 no draw is written.|
+|**-model**|optional|the substitution model, default `CFN`. A VCF takes `CFN`, `JC` or `K80`; an alignment takes `JC`, `K80`, `F81`, `HKY` or `GTR`.|
+|**-gamma**|optional|the number of gamma rate categories across sites under `JC`, `K80`, `F81`, `HKY` or `GTR`, default at 1 (no heterogeneity). `-augment` takes 0 (the continuous gamma) or 1; `-pruning` takes 1 or more, and a value above 1 selects `-pruning`.|
+|**-augment**|optional|sample the mutation history of every site with the ARG; the default under `JC`, `K80`, `F81`, `HKY` or `GTR`.|
+|**-pruning**|optional|use Felsenstein pruning in place of `-augment`. Default for `CFN`.|
 |**-tip_ages**|optional|file with the sampling ages in calendar years before present, see [Heterochronous samples](#heterochronous-samples-ancient-dna)|
 |**-g**|optional|generation time in years, required with `-tip_ages`|
 |**-mask_n**|optional|Negative mask. A BED file of the regions to mask; a row with a VCF sample name in a fourth column masks the region for that sample only.|
@@ -80,9 +83,10 @@ The output files will be:
 
 ```
 prefix_of_output_files_{i}.bin
+prefix_of_output_files_subst_model.txt
 ```
 
-with `i` from `0` to `num_samples - 1`. The sample file holds the ARG of the sample, its rescaled node times when `-scaling_rep` is above 0, the counts, the mutations of each mapping draw, and the sampled genotypes under `-genotype_lik`. The counts are, for each edge: the expected number of mutations on the branch, and the number of its bases at which the data can see a mutation on it (a base where at least one sample below the branch and one sample outside it have data). Each mutation has: the position, the lower node of its branch, the state after it, and the informed flag (1 when the data can see it at that site by the same rule and 0 otherwise). When `-scaling_rep` is above 0, the mutations and counts are drawn at the rescaled node times. In Python, `read_sample` in `python_scripts/arg_io.py` reads the file, and `trees` yields the trees of the sample along the genome.
+with `i` from `0` to `num_samples - 1`. Each sample file holds one posterior sample: the ARG, its mutations and, under `-genotype_lik`, the sampled genotypes. Convert it to a tree sequence with `convert_to_tskit.py` (see [Converting to tskit](#converting-to-tskit)).
 
 ### Rate maps
 
@@ -174,16 +178,16 @@ path_to_singer/convert_to_tskit.py -input prefix_of_output_file.ckp -output pref
 |**-step**|spacing between the converted sample indices, default at 1; for example `-start 0 -end 100 -step 10` converts samples 0, 10, ..., 90|
 |**-vcf**|optional: the input VCF of the run, whose sample names are attached to the tree sequence as individuals|
 
-Sample `i` is written to `prefix_of_tskit_files_{i}.trees`. With `-mapping_rep` above 1 the tool writes one tree sequence for each draw, `prefix_of_tskit_files_{r}_{i}.trees`. The tool prints the name of each file it writes.
+Sample `i` is written to `prefix_of_tskit_files_{i}.trees`. The tool prints the name of each file it writes.
 
 Each tree sequence holds:
 
-- the ARG of the sample, with the rescaled node times when SINGER wrote them, else the sampled ones;
-- the mutations of the mapping draw, with the `informed` flag in the mutation metadata; their times are computed by tskit (`compute_mutation_times`). Without a mapping draw (`-mapping_rep 0`) the tree sequence will not carry any mutation table;
-- the counts in its edge metadata (`expected_mutations`, `informed_bases`). Call `tables.edges.drop_metadata()` before `simplify`, which tskit refuses on edges with metadata;
+- the ARG of the sample. The sample file keeps both node times; the tree sequence takes the rescaled ones when `-scaling_rep` is above 0 and the sampled ones otherwise;
+- the mutations of the mapping draw and their times. The mutation metadata `informed` is 1 when the data can see the mutation at its site (at least one sample below its branch and one sample outside it have data there) and 0 otherwise (relates to missing data in the sequence input);
+- the counts in its edge metadata: `expected_mutations`, the expected number of mutations on the branch, and `informed_bases`, the number of its bases at which the data can see a mutation on it. tskit's `simplify` stops on edges with metadata; remove it first with tskit: `tables = ts.dump_tables()`, `tables.edges.drop_metadata()`, `ts = tables.tree_sequence()`;
 - the flags of the run in its provenance record.
 
-For a run in blocks (`-blocks`), the same command with `-input prefix_of_output_file.blocks` stitches the blocks into one tree sequence. `convert_to_tskit.py` places each block at its chromosome position in one tree sequence. The sequence length is the end of the region. A gap between the blocks, and a block that was skipped, has no edges and no sites. To leave a block out of the tree sequence, delete its line from `prefix_of_output_file.blocks` before you convert.
+For a run using parallel blocks (`-blocks`), the same command with `-input prefix_of_output_file.blocks` stitches the blocks into one tree sequence. `convert_to_tskit.py` places each block at its chromosome position in one tree sequence. The sequence length is the end of the region. A gap between the blocks, and a block that was skipped, has no edges and no sites. To leave a block out of the tree sequence, delete its line from `prefix_of_output_file.blocks` before you convert.
 
 You can also give `-convert_step k` to `singer_master`. At the end of the run, it then converts every `k`-th sample to `prefix_of_output_file_{i}.trees` with the same content, and attaches the sample names of the input file.
 

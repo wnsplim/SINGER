@@ -43,6 +43,7 @@ void Sampler::read_tip_ages(string filename, double g) {
 void Sampler::load_data(double start_pos, double end_pos) {
     data.ploidy = ploidy;
     data.read(start_pos, end_pos);
+    set_model();
     vector<Node *> leaves;
     for (int i = 0; i < (int) data.derived_sites.size(); i++) {
         Node_ptr n = new_sample(i);
@@ -55,10 +56,160 @@ void Sampler::load_data(double start_pos, double end_pos) {
     set_missing(leaves);
 }
 
+void Sampler::set_model() {
+    model.set(model_name, model_name == "CFN" ? vector<double>{} : data.base_frequencies(), {}, 1.0);
+    model.set_gamma(gamma_k, 1.0);
+    model.branch_product = model_name == "CFN";
+}
+
+static double log_dirichlet(const vector<double> &x, const vector<double> &a) {
+    double v = 0, total = 0;
+    for (size_t i = 0; i < x.size(); i++) {
+        v += (a[i] - 1)*log(x[i]) - lgamma(a[i]);
+        total += a[i];
+    }
+    return v + lgamma(total);
+}
+
+static vector<double> dirichlet_draw(const vector<double> &a) {
+    vector<double> x(a.size());
+    double total = 0;
+    for (size_t i = 0; i < a.size(); i++) {
+        gamma_distribution<double> g(a[i], 1.0);
+        x[i] = g(random_engine);
+        total += x[i];
+    }
+    for (double &v : x) {
+        v /= total;
+    }
+    return x;
+}
+
+void Sampler::update_model(const function<double()> &log_likelihood, int repeats, bool substitution, bool alpha) {
+    normal_distribution<double> normal(0.0, 1.0);
+    double step = 0.2;
+    double concentration_pi = max(1000.0, arg.column_base.empty() ? (double) arg.mutation_sites.size() : sequence_length), concentration_r = max(1000.0, (double) arg.mutation_sites.size());
+    double current = log_likelihood();
+    auto decide = [&](double log_ratio) {
+        double proposed = log_likelihood();
+        if (log(uniform_random()) < proposed - current + log_ratio) {
+            current = proposed;
+            model = arg.model;
+        } else {
+            arg.model = model;
+        }
+    };
+    for (int n = 0; n < repeats and substitution and model.has_kappa(); n++) {
+        double k = model.kappa, k2 = k*exp(step*normal(random_engine));
+        arg.model.kappa = k2;
+        arg.model.refresh();
+        decide(2*log1p(k) - 2*log1p(k2) + log(k2/k));
+    }
+    for (int n = 0; n < repeats and substitution and model.has_frequencies(); n++) {
+        int S = model.states;
+        vector<double> a(S), b(S);
+        for (int i = 0; i < S; i++) {
+            a[i] = concentration_pi*model.pi[i];
+        }
+        vector<double> p2 = dirichlet_draw(a);
+        for (int i = 0; i < S; i++) {
+            b[i] = concentration_pi*p2[i];
+        }
+        arg.model.pi = p2;
+        arg.model.refresh();
+        decide(log_dirichlet(model.pi, b) - log_dirichlet(p2, a));
+    }
+    for (int n = 0; n < repeats and substitution and model.has_exchangeabilities(); n++) {
+        int m = (int) model.exchangeabilities.size();
+        vector<double> s(m), a(m), b(m);
+        for (int i = 0; i < m; i++) {
+            s[i] = model.exchangeabilities[i]/m;
+            a[i] = concentration_r*s[i];
+        }
+        vector<double> s2 = dirichlet_draw(a);
+        for (int i = 0; i < m; i++) {
+            b[i] = concentration_r*s2[i];
+            arg.model.exchangeabilities[i] = m*s2[i];
+        }
+        arg.model.refresh();
+        decide(log_dirichlet(s, b) - log_dirichlet(s2, a));
+    }
+    for (int n = 0; n < repeats and alpha; n++) {
+        double al = model.alpha, al2 = al*exp(step*normal(random_engine));
+        arg.model.alpha = al2;
+        arg.model.refresh();
+        decide(-(al2 - al) + log(al2/al));
+    }
+}
+
+void Sampler::update_model() {
+    if (model.branch_product) {
+        return;
+    }
+    if (arg.augment) {
+        History_statistics s;
+        arg.history_statistics(s);
+        update_model([&]() { return arg.statistics_log_density(s); }, 10, true, false);
+        if (model.continuous_gamma()) {
+            update_model([&]() { return arg.alpha_log_density(s); }, 10, false, true);
+            arg.redraw_rates(s);
+        }
+        return;
+    }
+    map<double, Branch> lineage;
+    lineage[0] = Branch(*arg.sample_nodes.begin(), arg.root.get());
+    Tree empty;
+    update_model([&]() { return arg.mutation_log_likelihood(lineage, 0, sequence_length, 0, empty); }, 1, true, model.categories > 1);
+}
+
+void Sampler::set_augment() {
+    arg.augment = augment and !Threader_smc::no_data;
+}
+
+void Sampler::start_model(bool resume) {
+    if (model.branch_product) {
+        return;
+    }
+    string filename = output_prefix + "_subst_model.txt";
+    vector<string> kept;
+    ifstream in(filename);
+    string line;
+    while (resume and getline(in, line)) {
+        if (stoi(line) < sample_index) {
+            kept.push_back(line);
+        }
+    }
+    in.close();
+    ofstream out(filename, ios::out|ios::trunc);
+    for (const string &k : kept) {
+        out << k << "\n";
+    }
+}
+
+void Sampler::write_model() {
+    if (model.branch_product) {
+        return;
+    }
+    ofstream file(output_prefix + "_subst_model.txt", ios::out|ios::app);
+    file << setprecision(numeric_limits<double>::max_digits10) << sample_index << " " << model.kappa;
+    for (double p : model.pi) {
+        file << " " << p;
+    }
+    for (double r : model.exchangeabilities) {
+        file << " " << r;
+    }
+    file << " " << model.alpha << "\n";
+}
+
 void Sampler::load_states(vector<Node *> &leaves) {
     for (int i = 0; i < (int) leaves.size(); i++) {
         for (double x : data.derived_sites[i]) {
             leaves[i]->add_mutation(x);
+        }
+        if (!model.branch_product) {
+            for (auto &q : data.site_states[i]) {
+                leaves[i]->set_site(q.first, q.second);
+            }
         }
     }
 }
@@ -78,6 +229,9 @@ void Sampler::order_samples() {
 
 void Sampler::build_singleton_arg() {
     arg = ARG(Ne, sequence_length);
+    arg.model = model;
+    set_augment();
+    arg.column_base = data.column_base;
     arg.time_offset = tip_offset;
     arg.any_missing = data.any_missing;
     arg.unassayed_sites = data.unassayed_sites;
@@ -124,7 +278,9 @@ void Sampler::set_entries(vector<Node *> &leaves) {
 
 void Sampler::iterative_start() {
     start_log();
+    start_model(false);
     build_singleton_arg();
+    arg.augment = false;
     auto it = ordered_sample_nodes.begin();
     it++;
     Threader_smc threader = Threader_smc(bsp_c, tsp_q);
@@ -143,6 +299,11 @@ void Sampler::iterative_start() {
         }
     }
     arg.resample_genotypes();
+    set_augment();
+    if (arg.augment) {
+        arg.draw_mutations(nullptr, arg.mutations, true);
+        arg.redraw_histories(arg.mutations, true);
+    }
     cout << "orignal ARG length: " << arg.get_arg_length() << endl;
     arg.write_coordinates(output_prefix + "_coordinates.txt");
     write_output(output_prefix + "_start_" + to_string(sample_index) + ".bin");
@@ -366,6 +527,10 @@ void Sampler::run_moves(Threader_smc &threader, int num_moves) {
         }
     }
     arg.release_dead_nodes();
+    if (arg.augment) {
+        arg.redraw_histories(arg.mutations, true);
+    }
+    update_model();
 }
 
 void Sampler::burn_in(int num_moves, int spacing) {
@@ -390,6 +555,7 @@ void Sampler::internal_sample(int num_iters, int spacing) {
         random_engine.seed(random_seed);
         run_moves(threader, spacing);
         write_output(output_prefix + "_" + to_string(sample_index) + ".bin");
+        write_model();
         if (thin_log > 0) {
             summary_file.flush();
             trees_file.flush();
@@ -431,10 +597,9 @@ void Sampler::resume_internal_sample(int num_iters, int spacing, int burn) {
     arg.ancestral_prob = polar;
     cout << "Number of recombinations: " << arg.recombinations.size() - 2 << endl;
     start_summary(true);
-    if (sampled) {
-        sample_index = done_samples;
-    } else {
-        sample_index = 0;
+    sample_index = sampled ? done_samples : 0;
+    start_model(true);
+    if (!sampled) {
         burn_in(burn, spacing);
     }
     internal_sample(num_iters, spacing);
@@ -466,14 +631,26 @@ void Sampler::write_output(string filename) {
     vector<double> rescaled = rescale();
     function<double(Node *)> time_of = [&](Node *n) { return n == arg.root.get() ? n->time : rescaled[n->index]; };
     const function<double(Node *)> *tp = rescaled.empty() ? nullptr : &time_of;
-    vector<map<double, vector<Mutation_row>>> draws;
-    for (int r = 1; r <= mapping_rep; r++) {
-        arg.draw_mutations(tp, arg.mutations);
-        draws.push_back(arg.mutations);
+    if (!arg.augment) {
+        arg.draw_mutations(tp, arg.mutations, false);
+        for (auto &x : arg.mutations) {
+            for (Mutation_row &r : x.second) {
+                Node *l = r.branch.lower_node, *u = r.branch.upper_node;
+                if (tp != nullptr and u != arg.root.get()) {
+                    r.time = l->time + (r.time - rescaled[l->index])/(rescaled[u->index] - rescaled[l->index])*(u->time - l->time);
+                }
+            }
+        }
     }
     vector<double> expected, informed_bases;
     arg.mapping_counts(tp, expected, informed_bases);
-    arg.write_sample(filename, cells, rescaled, draws, expected, informed_bases);
+    if (arg.augment) {
+        map<double, vector<Mutation_row>> rows = arg.mutations;
+        arg.mark_informed(rows);
+        arg.write_sample(filename, cells, rescaled, rows, expected, informed_bases);
+    } else {
+        arg.write_sample(filename, cells, rescaled, arg.mutations, expected, informed_bases);
+    }
 }
 
 void Sampler::start_log() {
@@ -521,6 +698,11 @@ void Sampler::load_resume_arg(string filename) {
     }
     data.ploidy = ploidy;
     data.read(start, end);
+    set_model();
+    model.set_values(arg.read_model_values);
+    arg.model = model;
+    set_augment();
+    arg.column_base = data.column_base;
     load_states(leaves);
     for (Node *n : leaves) {
         for (auto &x : n->mutation_sites) {
@@ -536,6 +718,9 @@ void Sampler::load_resume_arg(string filename) {
     set_entries(leaves);
     if (!arg.genotype_likelihoods.empty()) {
         arg.read_cells(filename);
+    }
+    if (arg.augment) {
+        arg.load_histories();
     }
 }
 

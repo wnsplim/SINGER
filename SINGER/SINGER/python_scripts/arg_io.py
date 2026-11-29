@@ -23,8 +23,9 @@ MUTATION_SCHEMA = tskit.MetadataSchema({
 })
 
 RECORD = np.dtype([('pos', '<f8'), ('source', '<i4'), ('start', '<f8'), ('target', '<i4')])
-MUTATION = np.dtype([('pos', '<f8'), ('lower', '<i4'), ('state', 'i1'), ('informed', 'i1')])
+MUTATION = np.dtype([('pos', '<f8'), ('lower', '<i4'), ('upper', '<i4'), ('state', 'i1'), ('informed', 'i1'), ('time', '<f8')])
 CELL = np.dtype([('pos', '<f8'), ('leaf0', '<i4'), ('state0', 'i1'), ('leaf1', '<i4'), ('state1', 'i1')])
+BASES = 'ACGT'
 
 
 def sample_file(prefix, i):
@@ -46,10 +47,12 @@ def read_sample(path):
     s = {'samples': n, 'length': float(take('<f8', 1)[0]), 'parents': take('<i4', f), 'times': take('<f8', nodes)}
     s['rescaled'] = take('<f8', nodes) if scaled else None
     s['records'] = take(RECORD, records)
-    s['draws'] = [take(MUTATION, take('<i8', 1)[0]) for _ in range(draws)]
+    s['mutations'] = take(MUTATION, take('<i8', 1)[0])
     s['counts'] = take('<f8', 2 * take('<i8', 1)[0]).reshape(-1, 2)
     cells = take('<i8', 1)[0]
     s['cells'] = take(CELL, cells) if cells else None
+    s['model'] = take('<f8', take('<i8', 1)[0])
+    s['rates'] = take('<f8', 2 * take('<i8', 1)[0]).reshape(-1, 2)
     return s
 
 
@@ -100,40 +103,46 @@ def trees(sample, ended=None):
         ended.extend((left[c], sample['length'], p, c) for c, p in par.items())
 
 
-def trees_name(output, i, draw):
-    parts = [output]
-    if draw is not None:
-        parts.append(str(draw))
-    parts.append(str(i))
-    return '_'.join(parts) + '.trees'
+def add_mutations(tables, sample, offset, node_map):
+    """The sample's mutation rows as sites and mutations. Times are in the chain's node times; with rescaled node
+    times, each mutation keeps its fraction of the way along its edge. Under a four-state model the row whose upper
+    node is the root gives the site's ancestral base."""
+    m, times, rescaled = sample['mutations'], sample['times'], sample['rescaled']
+    bases = len(sample['model']) > 0
+    sites = {}
+    for pos, lower, upper, state, informed, t in m.tolist():
+        site = sites.setdefault(pos, ['0', []])
+        if upper < 0:
+            site[0] = BASES[state]
+            continue
+        if rescaled is not None:
+            t = rescaled[lower] + (t - times[lower]) / (times[upper] - times[lower]) * (rescaled[upper] - rescaled[lower])
+        site[1].append((lower, BASES[state] if bases else str(state), informed, t))
+    for pos in sorted(sites):
+        ancestral, rows = sites[pos]
+        site = tables.sites.add_row(position=pos + offset, ancestral_state=ancestral)
+        for lower, state, informed, t in rows:
+            tables.mutations.add_row(site=site, node=int(node_map(np.int64(lower))), derived_state=state, metadata={'informed': informed}, time=t)
+    return bases
 
 
-def add_mutations(tables, mutations, offset, node_map):
-    last = None
-    for pos, node, state, informed in zip(mutations['pos'].tolist(), node_map(mutations['lower'].astype(np.int64)).tolist(),
-                                          mutations['state'].tolist(), mutations['informed'].tolist()):
-        if pos != last:
-            site = tables.sites.add_row(position=pos + offset, ancestral_state='0')
-            last = pos
-        tables.mutations.add_row(site=site, node=node, derived_state=str(state), metadata={'informed': informed}, time=tskit.UNKNOWN_TIME)
-
-
-def finish_mutations(tables):
+def finish_mutations(tables, bases):
     tables.sort()
     tables.build_index()
     tables.compute_mutation_parents()
-    derived = np.array(tskit.unpack_strings(tables.mutations.derived_state, tables.mutations.derived_state_offset))
-    ancestral = np.full(tables.sites.num_rows, '0')
-    top = (tables.mutations.parent == -1) & (derived == '0')
-    ancestral[tables.mutations.site[top]] = '1'
-    tables.sites.packset_ancestral_state(ancestral.tolist())
-    tables.compute_mutation_times()
+    if not bases:
+        derived = np.array(tskit.unpack_strings(tables.mutations.derived_state, tables.mutations.derived_state_offset))
+        ancestral = np.full(tables.sites.num_rows, '0')
+        top = (tables.mutations.parent == -1) & (derived == '0')
+        ancestral[tables.mutations.site[top]] = '1'
+        tables.sites.packset_ancestral_state(ancestral.tolist())
 
 
-def read_long_ARG(sample_files, block_coordinates, sequence_length=0, draw=None):
+def read_long_ARG(sample_files, block_coordinates, sequence_length=0):
     tables = tskit.TableCollection(sequence_length=sequence_length)
     tables.edges.metadata_schema = EDGE_SCHEMA
     tables.mutations.metadata_schema = MUTATION_SCHEMA
+    bases = False
     for path, offset in zip(sample_files, block_coordinates):
         s = read_sample(path)
         n = s['samples']
@@ -154,9 +163,8 @@ def read_long_ARG(sample_files, block_coordinates, sequence_length=0, draw=None)
         tables.edges.append_columns(left=e[:, 0] + offset, right=e[:, 1] + offset, parent=node_map(e[:, 2].astype(np.int64)),
                                     child=node_map(e[:, 3].astype(np.int64)), metadata=metadata, metadata_offset=metadata_offset)
         tables.sequence_length = max(tables.sequence_length, s['length'] + offset)
-        if draw is not None:
-            add_mutations(tables, s['draws'][draw], offset, node_map)
-    finish_mutations(tables)
+        bases = add_mutations(tables, s, offset, node_map)
+    finish_mutations(tables, bases)
     return tables
 
 
@@ -172,11 +180,11 @@ def read_ckp(prefix):
     return flags
 
 
-def add_provenance(tables, converter, prefixes, sample, draw, rescaled):
+def add_provenance(tables, converter, prefixes, sample, rescaled):
     record = {
         'schema_version': '1.0.0',
         'software': {'name': 'SINGER', 'converter': converter},
-        'parameters': {'runs': [{'prefix': p, 'flags': read_ckp(p)} for p in prefixes], 'sample': sample, 'draw': draw, 'rescaled': rescaled},
+        'parameters': {'runs': [{'prefix': p, 'flags': read_ckp(p)} for p in prefixes], 'sample': sample, 'rescaled': rescaled},
         'environment': {'tskit': tskit.__version__},
     }
     tables.provenances.add_row(timestamp=time.strftime('%Y-%m-%dT%H:%M:%S'), record=json.dumps(record))

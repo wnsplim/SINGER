@@ -27,19 +27,14 @@ def write_trees(input_prefix, output_prefix, start, end, step, vcf_file=None):
         rescaled = all(s['rescaled'] is not None for s in samples)
         if any(s['rescaled'] is not None for s in samples) and not rescaled:
             sys.exit("Some blocks have rescaled node times and some do not: " + ", ".join(files))
-        draws = len(samples[0]['draws'])
-        if draws == 0:
-            print(f"Warning: sample {i} has no mutation draw.", file=sys.stderr)
-        for d in range(draws) if draws else [None]:
-            draw = None if draws <= 1 else d + 1
-            tables = arg_io.read_long_ARG(files, offsets, length, d)
-            arg_io.add_provenance(tables, 'convert_to_tskit.py', prefixes, i, draw, rescaled)
-            ts = tables.tree_sequence()
-            if vcf_file is not None:
-                ts = vcf_io.add_individuals_from_vcf(ts, vcf_file)
-            name = arg_io.trees_name(output_prefix, i, draw)
-            ts.dump(name)
-            print(f"wrote {name}")
+        tables = arg_io.read_long_ARG(files, offsets, length)
+        arg_io.add_provenance(tables, 'convert_to_tskit.py', prefixes, i, rescaled)
+        ts = tables.tree_sequence()
+        if vcf_file is not None:
+            ts = vcf_io.add_individuals_from_vcf(ts, vcf_file)
+        name = f"{output_prefix}_{i}.trees"
+        ts.dump(name)
+        print(f"wrote {name}")
 
 def main():
     parser = argparse.ArgumentParser(description='Convert to tskit format')
