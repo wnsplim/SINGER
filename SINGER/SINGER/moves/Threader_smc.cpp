@@ -155,12 +155,15 @@ void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double>
     accepted = uniform_random() < ar;
     if (accepted) {
         if (a.augment) {
+            a.draw_cells(new_joining_branches, added_branches, start, end);
             a.attach_histories(new_joining_branches, added_branches);
             a.keep_histories();
         }
         a.add(new_joining_branches, added_branches);
         a.smc_sample_recombinations(added_branches);
-        a.resample_entries(query, start, end);
+        if (!a.augment) {
+            a.resample_entries(query, start, end);
+        }
         int K = (int) a.model.rates.size();
         for (int slot = 0; sparse and slot < (int) site_slot.size(); slot++) {
             for (int c = 0; c < K; c++) {
@@ -272,6 +275,20 @@ double Threader_smc::history_log_ratio(ARG &a) {
                 return;
             }
             double u = ratio_below[ratio_order.top] > 0 ? unit*a.column_rate(pos) : unit;
+            auto [elo, ehi] = a.entries_in(query, pos, nextafter(pos, numeric_limits<double>::infinity()));
+            if (elo != ehi) {
+                const Genotype_likelihood &g = a.genotype_likelihoods[*elo];
+                double wn[16], wo[16];
+                a.cell_join_weights(ratio_flat, ratio_order, ratio_below, g, query, bn, tn, u, wn);
+                a.cell_join_weights(ratio_flat, ratio_order, ratio_below, g, query, bo, to, u, wo);
+                long double sn = 0, so = 0;
+                for (int c = 0; c < a.cell_count(g); c++) {
+                    sn += wn[c];
+                    so += wo[c];
+                }
+                ll += logl(sn) - logl(so);
+                return;
+            }
             Join_case co = a.join_case(ratio_flat, ratio_order, ratio_below, bo, to, query, true, u), cn = a.join_case(ratio_flat, ratio_order, ratio_below, bn, tn, query, true, u);
             if (co.anchor < 0) {
                 ll += logl(a.join_value(cn, -1, mask)) - logl(a.join_value(co, -1, mask));
@@ -456,8 +473,8 @@ double Threader_smc::data_log_ratio(ARG &a) {
     auto entry_log_ratio = [&](const Genotype_likelihood &g, double pos) {
         Node *query = ro.lower_node;
         a.peel_site(ratio_flat, ratio_order, unit, pos, ratio_peel);
-        int nc = g.leaves[1] == nullptr ? 2 : 4;
-        int kl[2] = {ratio_order.index_of(ratio_flat, g.leaves[0]), g.leaves[1] == nullptr ? -1 : ratio_order.index_of(ratio_flat, g.leaves[1])};
+        int nc = a.cell_count(g);
+        int kl[2] = {ratio_order.index_of(ratio_flat, g.leaves[0]), ratio_order.index_of(ratio_flat, g.leaves[1])};
         int kq = query->flat_index, kd_o = bo.lower_node->flat_index, kd_n = bn.lower_node->flat_index;
         double w_o = 0, w_n = 0;
         for (int c = 0; c < nc; c++) {
@@ -465,13 +482,14 @@ double Threader_smc::data_log_ratio(ARG &a) {
                 continue;
             }
             ratio_cell = ratio_peel.msg;
-            int count[2] = {ratio_peel.count[0], ratio_peel.count[1]};
-            for (int j = 0; j < 2 and kl[j] >= 0; j++) {
+            int count[max_states];
+            copy(ratio_peel.count, ratio_peel.count + max_states, count);
+            for (int j = 0; j < 2; j++) {
                 if (!ratio_peel.missing[kl[j]]) {
-                    int h = j == 0 ? (c & 1) : (c >> 1);
-                    count[(int) g.leaves[j]->get_state(pos)] -= 1;
-                    count[h] += 1;
-                    ratio_cell[kl[j]] = a.leaf_message(h);
+                    int code = a.cell_code(g, a.cell_allele_of(g, c, j));
+                    count[a.count_index((int) g.leaves[j]->get_state(pos))] -= 1;
+                    count[a.count_index(code)] += 1;
+                    ratio_cell[kl[j]] = a.leaf_message(code);
                     a.repeel_path(ratio_flat, ratio_order, unit, kl[j], ratio_cell);
                 }
             }
@@ -884,7 +902,12 @@ void Threader_smc::set_emission_sites(ARG &a, Emission &e, bool &stale, int bin,
             }
             site_pool[slot].alt.clear();
             if (a.augment) {
-                a.history_site(emit_flat, emit_order, unit, m.first, query_node, site_pool[slot]);
+                auto [lo, hi] = a.entries_in(query_node, m.first, nextafter(m.first, numeric_limits<double>::infinity()));
+                if (lo != hi) {
+                    a.history_cell_site(emit_flat, emit_order, unit, a.genotype_likelihoods[*lo], query_node, site_pool[slot]);
+                } else {
+                    a.history_site(emit_flat, emit_order, unit, m.first, query_node, site_pool[slot]);
+                }
             } else if (sparse) {
                 int K = (int) a.model.rates.size(), site = (int) (a.site_at(m.first) - a.site_list.begin());
                 if (full_stamp.size() != a.site_list.size()) {

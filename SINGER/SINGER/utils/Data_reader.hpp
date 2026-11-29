@@ -17,7 +17,9 @@
 struct Genotype_entry {
     double pos;
     int haplotypes[2];
-    double L[4];
+    int alleles;
+    double L[16];
+    int base[4];
 };
 
 class Data_reader {
@@ -31,6 +33,7 @@ public:
     int ploidy = 2;
     bool genotype_lik = false;
     bool phase = false;
+    bool four_state = false;
     std::string calls = "";
     std::vector<std::pair<double, double>> masked = {};
     std::map<std::string, std::vector<std::pair<double, double>>> sample_masks = {};
@@ -93,10 +96,14 @@ private:
         bool het = false;
         bool unphased_missing = false;
         int alleles = 0;
-        double L[4] = {0, 0, 0, 0};
+        double L[16] = {};
     };
 
-    Genotype_read read_genotype(const std::string &field, int individual, double x, long long pos, const Record_likelihood *r, bool known = true);
+    Genotype_read read_genotype(const std::string &field, int individual, double x, long long pos, const Record_likelihood *r, int k, bool known = true);
+
+    std::vector<std::string> snp_alleles(const std::string &ref, const std::string &alt);
+
+    Genotype_entry genotype_entry(double x, int individual, int k, const double *L, const std::vector<std::string> &alleles);
 
     std::map<long long, std::vector<Call_record>> call_records = {};
     std::vector<int> call_column = {};
@@ -112,17 +119,17 @@ private:
     int sites_without_likelihood = 0;
     int call_sites = 0;
 
-    int parse_genotype(const std::string &field, int expected_ploidy, int *calls, bool &unphased);
+    int parse_genotype(const std::string &field, int expected_ploidy, int *calls, bool &unphased, int k);
 
     void read_calls(double start_pos, double end_pos);
 
-    Record_likelihood record_likelihood(long long pos, const std::string &ref, const std::string &alt, const std::string &format);
+    Record_likelihood record_likelihood(long long pos, const std::vector<std::string> &alleles, const std::string &format);
 
-    bool sample_likelihood(const Record_likelihood &r, int sample, const std::string &field, double *G, bool &from_calls, bool &flat);
+    bool sample_likelihood(const Record_likelihood &r, int sample, const std::string &field, double *G, bool &from_calls, bool &flat, int k);
 
-    bool state_likelihoods(int n, int *calls, bool unphased, bool het, const double *G, double *L, int &alleles);
+    bool state_likelihoods(int n, int *calls, bool unphased, bool het, const double *G, double *L, int &alleles, int k);
 
-    bool variant_site(int alt_count, int haplotypes, int alleles);
+    bool variant_site(int nonref_count, int haplotypes, int called, int alleles);
 
     bool sample_masked(int sample, double x);
 
@@ -133,6 +140,8 @@ private:
     void check_ploidy(const std::string &field, int n, int expected_ploidy, const int *calls, long long pos, int column);
 
     void mask_deletions(double start_pos, double end_pos);
+
+    void add_called_site(const std::vector<int> &calls, const std::vector<std::string> &alleles, double x, int &valid_mutation);
 
     void naive_read_sites(double start_pos, double end_pos);
 

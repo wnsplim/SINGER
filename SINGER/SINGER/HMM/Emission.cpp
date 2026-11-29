@@ -31,7 +31,7 @@ static double site_ratio_two(const Site_messages &s, Branch &branch, double time
     return v/s.scale;
 }
 
-static double ratio_with(int S, const Site_messages &s, int k, const Edge_matrices &e) {
+static double raw_with(int S, const Site_messages &s, int k, const Edge_matrices &e) {
     Msg d, nu, m, up;
     transmit(e.lower, S, false, s.in[k], d);
     transmit(e.query, S, false, s.nu, nu);
@@ -50,7 +50,16 @@ static double ratio_with(int S, const Site_messages &s, int k, const Edge_matric
             w += a[q]*up[q];
         }
     }
-    return (w - s.empty_term)/s.scale;
+    return w - s.empty_term;
+}
+
+static double ratio_with(int S, const Site_messages &s, const vector<Site_messages> &alt, int part, int k, const Edge_matrices &e) {
+    const Site_messages &m = part < 0 ? s : s.parts[part];
+    double v = raw_with(S, m, k, e);
+    for (const Site_messages &x : alt) {
+        v += raw_with(S, part < 0 ? x : x.parts[part], k, e);
+    }
+    return v/m.scale;
 }
 
 static double split_value(const Site_model &m, const Site_messages &s, const Edge_matrices &e, int b) {
@@ -95,15 +104,16 @@ static double pattern_mixture(const Site_model &m, const Site_messages &s, int k
     return v/w;
 }
 
-static double history_value(const Site_model &m, const Site_messages &s, int k, const Edge_matrices &e, bool unknown) {
+static double history_value(const Site_model &m, const Site_messages &s, int k, const Edge_matrices &e, bool unknown, bool divide = true) {
     if (s.base >= 0) {
         return unknown ? pattern_mixture(m, s, k, e) : pattern_value(m, s, k, e, s.base);
     }
     const int S = m.states;
     if (s.kind[k] == E1) {
         int x = s.upper_state[k], xl = s.lower_state[k];
+        double norm = divide ? s.fixed[k] : 1.0;
         if (m.continuous_gamma()) {
-            return m.node_sum(s.rate*e.upper_length, s.rate*e.lower_length, s.rate*e.query_length, x, xl, s.nu.data())/s.fixed[k];
+            return m.node_sum(s.rate*e.upper_length, s.rate*e.lower_length, s.rate*e.query_length, x, xl, s.nu.data())/norm;
         }
         double v = 0;
         for (int y = 0; y < S; y++) {
@@ -114,7 +124,7 @@ static double history_value(const Site_model &m, const Site_messages &s, int k, 
             }
             v += e.upper[S*x + y]*e.lower[S*y + xl]*d;
         }
-        return v/s.fixed[k];
+        return v/norm;
     }
     if (s.kind[k] == ROOT) {
         int x = s.upper_state[k];
@@ -133,12 +143,12 @@ static double history_value(const Site_model &m, const Site_messages &s, int k, 
 
 static double mixture_with(int S, const Site_messages &s, int k, const Edge_matrices *edge) {
     if (s.parts.empty()) {
-        return ratio_with(S, s, k, edge[0]);
+        return ratio_with(S, s, s.alt, -1, k, edge[0]);
     }
-    double total = s.z, value = s.z*ratio_with(S, s, k, edge[0]);
+    double total = s.z, value = s.z*ratio_with(S, s, s.alt, -1, k, edge[0]);
     for (size_t c = 0; c < s.parts.size(); c++) {
         total += s.parts[c].z;
-        value += s.parts[c].z*ratio_with(S, s.parts[c], k, edge[c + 1]);
+        value += s.parts[c].z*ratio_with(S, s, s.alt, (int) c, k, edge[c + 1]);
     }
     return value/total;
 }
@@ -198,9 +208,22 @@ static double history_emit(const Emission &h, int k, double emit, const Edge_mat
     const Site_model &m = *h.model;
     const int S = m.states;
     for (const Site_messages *site : h.sites) {
-        if (!site->silent) {
-            emit *= history_value(m, *site, k, e, h.unknown);
+        if (site->silent) {
+            continue;
         }
+        if (site->alt.empty()) {
+            emit *= history_value(m, *site, k, e, h.unknown);
+            continue;
+        }
+        auto part = [&](const Site_messages &x) {
+            return k == x.partner ? history_value(m, x, k, e, h.unknown, false) : x.scale*history_value(m, x, k, e, h.unknown);
+        };
+        double value = part(*site), total = site->scale;
+        for (const Site_messages &x : site->alt) {
+            value += part(x);
+            total += x.scale;
+        }
+        emit *= value/total;
     }
     for (auto &[p, n] : h.patterns) {
         if (p->silent) {

@@ -339,7 +339,7 @@ void ARG::pattern_groups(int bin, vector<Pattern_group> &out) {
     }
 }
 
-void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Node *query, Site_messages &s) {
+void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Node *query, Site_messages &s, const Msg *weights) {
     vector<int> &below = history_below;
     column_below(flat, t, pos, nullptr, below);
     int base = exception_base(get_index(pos), pos);
@@ -358,7 +358,7 @@ void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, 
     s.parts.clear();
     s.unit = unit;
     s.top = t.top;
-    s.nu = leaf_message((int) mask);
+    s.nu = weights == nullptr ? leaf_message((int) mask) : *weights;
     s.kind.assign(nb, E2);
     s.upper_state.assign(nb, -1);
     s.lower_state.assign(nb, -1);
@@ -414,6 +414,131 @@ void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, 
             }
             Node *n = flat.parents[w].first;
             s.fixed[k] = model.transition_dot(u*(n->time - t_d), node_state(n, pos), s.nu.data());
+        }
+    }
+}
+
+void ARG::history_cell_site(const Flat_tree &flat, const Tree_order &t, double unit, const Genotype_likelihood &g, Node *query, Site_messages &s) {
+    int j = g.leaves[0] == query ? 0 : 1, A = g.alleles, S = model.states;
+    int kp = t.index_of(flat, g.leaves[1 - j]);
+    double T[max_states*max_states];
+    s.alt.resize(A - 1);
+    for (int h = 0; h < A; h++) {
+        Site_messages &x = h == 0 ? s : s.alt[h - 1];
+        Msg tip = {};
+        for (int q = 0; q < A; q++) {
+            tip[count_index(g.base[q])] = g.L[j == 0 ? q + A*h : h + A*q];
+        }
+        history_site(flat, t, unit, g.pos, query, x, &tip);
+        if (h == 0) {
+            model.transition(unit*x.rate*flat.lengths[kp], T);
+        }
+        int b = count_index(g.base[h]);
+        x.lower_state[kp] = (signed char) b;
+        x.fixed[kp] = T[S*x.upper_state[kp] + b];
+        x.scale = x.fixed[kp];
+        x.partner = kp;
+    }
+}
+
+void ARG::cell_join_weights(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, const Genotype_likelihood &g, Node *query, const Branch &br, double time, double u, double *w) {
+    int j = g.leaves[0] == query ? 0 : 1, A = g.alleles, S = model.states;
+    Node *partner = g.leaves[1 - j];
+    int kp = t.index_of(flat, partner);
+    double T[max_states*max_states], w4[max_states];
+    model.transition(u*flat.lengths[kp], T);
+    int sp = node_state(flat.parents[kp].second, g.pos);
+    const vector<Mutation_row> &rows = mutations.at(g.pos);
+    Join_case c = join_case(flat, t, below, br, time, query, true, u);
+    bool on_partner = c.kind == E1 and br.lower_node == partner;
+    int xu = c.kind == E1 ? node_state(br.upper_node, g.pos) : -1;
+    int xl = c.kind == E1 and !on_partner ? branch_state(rows, br, br.lower_node->time, g.pos) : -1;
+    double whole = xl >= 0 ? model.transition_entry(u*(br.upper_node->time - br.lower_node->time), xu, xl) : 1.0;
+    int js = c.kind == E1 ? -1 : join_state(c, flat, rows, br, time, g.pos);
+    for (int h = 0; h < A; h++) {
+        int b = count_index(g.base[h]);
+        for (int q = 0; q < A; q++) {
+            unsigned mask = 1u << count_index(g.base[q]);
+            double v;
+            if (on_partner) {
+                v = node_weights(br, time, query->time, xu, b, mask, u, w4);
+            } else if (c.kind == E1) {
+                v = T[S*sp + b]*node_weights(br, time, query->time, xu, xl, mask, u, w4)/whole;
+            } else {
+                v = T[S*sp + b]*join_value(c, js, mask);
+            }
+            int cell = j == 0 ? q + A*h : h + A*q;
+            w[cell] = g.L[cell]*v;
+        }
+    }
+}
+
+void ARG::draw_cells(map<double, Branch> &joins, map<double, Branch> &added, double x, double y) {
+    Flat_tree flat;
+    Tree_order t;
+    flat.assign(start_tree);
+    auto recomb_it = recombinations.upper_bound(start);
+    auto nj = joins.begin();
+    Branch bn;
+    bool stale = true;
+    int S = model.states;
+    vector<int> &below = history_below;
+    vector<pair<double, int>> path;
+    double w[16], T[max_states*max_states];
+    for (auto seg = added.begin(); seg != added.end(); ++seg) {
+        double seg_lo = max(seg->first, x), seg_hi = next(seg) == added.end() ? y : min(next(seg)->first, y);
+        if (seg_lo >= seg_hi or !seg->second.lower_node->is_sample) {
+            continue;
+        }
+        Node *query = seg->second.lower_node;
+        double t_join = seg->second.upper_node->time;
+        auto [lo, hi] = entries_in(query, seg_lo, seg_hi);
+        for (; lo != hi; ++lo) {
+            Genotype_likelihood &g = genotype_likelihoods[*lo];
+            double pos = g.pos;
+            while (recomb_it != recombinations.end() and recomb_it->first <= pos) {
+                flat.forward_update(recomb_it->second);
+                ++recomb_it;
+                stale = true;
+            }
+            if (stale) {
+                t.assign(flat, root.get());
+                stale = false;
+            }
+            while (nj != joins.end() and nj->first <= pos) {
+                bn = nj->second;
+                ++nj;
+            }
+            int bin = get_index(pos);
+            double u = penalty*thetas[bin]/(coordinates[bin + 1] - coordinates[bin])*column_rate(pos);
+            column_below(flat, t, pos, nullptr, below);
+            cell_join_weights(flat, t, below, g, query, bn, t_join, u, w);
+            int nc = cell_count(g);
+            double total = 0;
+            for (int c = 0; c < nc; c++) {
+                total += w[c];
+            }
+            double r = uniform_random()*total;
+            int c = 0;
+            while (c < nc - 1 and r >= w[c]) {
+                r -= w[c];
+                c++;
+            }
+            int j = g.leaves[0] == query ? 0 : 1;
+            Node *partner = g.leaves[1 - j];
+            query->write_state(pos, g.base[cell_allele_of(g, c, j)]);
+            partner->write_state(pos, g.base[cell_allele_of(g, c, 1 - j)]);
+            int kp = t.index_of(flat, partner), b = count_index(g.base[cell_allele_of(g, c, 1 - j)]);
+            Node *up = flat.parents[kp].second;
+            int sp = node_state(up, pos);
+            model.transition(u*flat.lengths[kp], T);
+            Branch pb(partner, up);
+            vector<Mutation_row> &rows = mutations.at(pos);
+            rows.erase(remove_if(rows.begin(), rows.end(), [&](const Mutation_row &m) { return m.branch == pb; }), rows.end());
+            model.sample_path(sp, b, u*flat.lengths[kp], T[S*sp + b], path);
+            for (auto &[tau, state] : path) {
+                rows.push_back({pb, state, 0, up->time - tau/u});
+            }
         }
     }
 }

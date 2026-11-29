@@ -203,10 +203,11 @@ void Sampler::write_model() {
 
 void Sampler::load_states(vector<Node *> &leaves) {
     for (int i = 0; i < (int) leaves.size(); i++) {
-        for (double x : data.derived_sites[i]) {
-            leaves[i]->add_mutation(x);
-        }
-        if (!model.branch_product) {
+        if (model.branch_product) {
+            for (double x : data.derived_sites[i]) {
+                leaves[i]->add_mutation(x);
+            }
+        } else {
             for (auto &q : data.site_states[i]) {
                 leaves[i]->set_site(q.first, q.second);
             }
@@ -265,8 +266,15 @@ void Sampler::set_entries(vector<Node *> &leaves) {
         Genotype_likelihood g;
         g.pos = e.pos;
         g.leaves[0] = leaves[e.haplotypes[0]];
-        g.leaves[1] = e.haplotypes[1] < 0 ? nullptr : leaves[e.haplotypes[1]];
-        copy(e.L, e.L + 4, g.L);
+        g.leaves[1] = leaves[e.haplotypes[1]];
+        g.alleles = e.alleles;
+        copy(e.L, e.L + 16, g.L);
+        copy(e.base, e.base + 4, g.base);
+        for (Node *l : g.leaves) {
+            if (!model.branch_product and l->get_state(g.pos) == 0) {
+                l->set_site(g.pos, g.base[0]);
+            }
+        }
         arg.genotype_likelihoods.push_back(g);
     }
     arg.index_genotype_likelihoods();

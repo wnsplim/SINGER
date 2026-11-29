@@ -22,7 +22,7 @@ The Python scripts read a `.bcf` input through `bcftools`, which must then be on
 
 ## Input and output
 
-SINGER takes a **.vcf**, **.vcf.gz** or **.bcf** file and outputs a **.trees** file in tskit format. Only single-nucleotide variants are used; other records (indels, structural variants, multi-allelic sites) are skipped, and regions covered by deletions are masked. The branch length should be interpreted with units of generations (unless explicit generation time is provided via the -g flag), for example, for *Homo sapiens*, you would need to multiply that by 28 to convert to units of years. There will also be a **.log** file with the summary statistics of the MCMC iterations. SINGER also takes a sequence alignment in **FASTA**, **PHYLIP** or **NEXUS** format, with `-model JC`, `K80`, `F81`, `HKY` or `GTR` (see `-model`).
+SINGER takes a **.vcf**, **.vcf.gz** or **.bcf** file and outputs a **.trees** file in tskit format. Only single-nucleotide variants are used; other records (indels, structural variants, and multi-allelic sites under `-model CFN`) are skipped, and regions covered by deletions are masked. The branch length should be interpreted with units of generations (unless explicit generation time is provided via the -g flag), for example, for *Homo sapiens*, you would need to multiply that by 28 to convert to units of years. There will also be a **.log** file with the summary statistics of the MCMC iterations. SINGER also takes a sequence alignment in **FASTA**, **PHYLIP** or **NEXUS** format, with `-model JC`, `K80`, `F81`, `HKY` or `GTR` (see `-model`).
 
 ## Basic usage
 
@@ -71,9 +71,9 @@ The optional flags include:
 |**-g**|optional|generation time in years, required with `-tip_ages`|
 |**-mask_n**|optional|Negative mask. A BED file of the regions to mask; a row with a VCF sample name in a fourth column masks the region for that sample only.|
 |**-mask_p**|optional|Positive mask. A BED file of the accessible regions, for example the 1000 Genomes strict accessibility mask for GRCh37 ([20141020.strict_mask.whole_genome.bed](https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/supporting/accessible_genome_masks/20141020.strict_mask.whole_genome.bed)). You can use `-mask_p` together with `-mask_n`.|
-|**-genotype_lik**|optional|use the GL or PL of each genotype, from the input record or else from `-genotype_calls`.|
-|**-phase**|optional|sample the phase of each heterozygous genotype. Without it, a genotype written phased (`0\|1`) keeps its written phase; under `-genotype_lik`, an unphased heterozygous genotype has its phase sampled regardless of `-phase`.|
-|**-genotype_calls**|optional|the caller's VCF whose GL or PL are used when the input has none, matched by position, REF, ALT and sample name. Read only with `-genotype_lik`.|
+|**-genotype_lik**|optional|use the GL or PL of each genotype, from the input record or else from `-genotype_calls`. Needs `-ploidy 2`.|
+|**-phase**|optional|sample the phase of each heterozygous genotype. Without it, a genotype written phased (`0\|1`) keeps its written phase; under `-genotype_lik`, an unphased heterozygous genotype has its phase sampled regardless of `-phase`, and so does a phased one under `-model JC` or `K80`. Needs `-ploidy 2`.|
+|**-genotype_calls**|optional|the caller's VCF whose GL or PL are used when the input has none, matched by position, alleles and sample name. Read only with `-genotype_lik`.|
 |**-chrom**|optional|the chromosome name to read from the input file (default: the first chromosome in the file)|
 |**-chrom_n**|optional|the chromosome name to read from the `-mask_n` file (default: the `-chrom` chromosome)|
 |**-chrom_p**|optional|the chromosome name to read from the `-mask_p` file (default: the `-chrom` chromosome)|

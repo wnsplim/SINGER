@@ -557,14 +557,14 @@ int main(int argc, const char * argv[]) {
     } else if (model_name == "F81" or model_name == "HKY" or model_name == "GTR") {
         refuse("a VCF has no bases at its invariant sites, which F81, HKY and GTR need for the base frequencies; a VCF input takes -model CFN, JC or K80. ");
     }
+    if (ploidy == 1 and (genotype_lik or phase)) {
+        refuse("-genotype_lik and -phase need -ploidy 2. ");
+    }
     if (four_state) {
         for (string flag : {"-polar", "-penalty"}) {
             if (given_flag(flag)) {
                 refuse(flag + " applies to the CFN model only. ");
             }
-        }
-        if (genotype_lik or phase) {
-            refuse("-genotype_lik and -phase apply to the CFN model only. ");
         }
         if (augment and pruning) {
             refuse("-augment and -pruning cannot be given together. ");
@@ -630,6 +630,7 @@ int main(int argc, const char * argv[]) {
     sampler.data.chrom_p = chrom_p;
     sampler.data.genotype_lik = genotype_lik and !no_data;
     sampler.data.phase = phase and !no_data;
+    sampler.data.four_state = four_state;
     if (calls_file.size() > 0 and !genotype_lik) {
         cerr << "Warning: -genotype_calls is ignored without -genotype_lik. " << endl;
     } else {

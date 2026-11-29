@@ -445,8 +445,6 @@ def main():
         for flag in ('polar', 'penalty'):
             if getattr(args, flag) is not None:
                 parser.error(f"-{flag} applies to the CFN model only")
-        if args.genotype_lik or args.phase:
-            parser.error("-genotype_lik and -phase apply to the CFN model only")
         if args.gamma is not None and args.gamma < 0:
             parser.error("-gamma must be 0 or at least 1")
         if args.augment and args.pruning:
@@ -462,6 +460,8 @@ def main():
             parser.error("-gamma applies to JC, K80, F81, HKY and GTR")
     if args.ploidy is None:
         args.ploidy = 1 if alignment else 2
+    if args.ploidy == 1 and (args.genotype_lik or args.phase):
+        parser.error("-genotype_lik and -phase need -ploidy 2")
     polar = None if four_state else (0.5 if args.polar is None else args.polar)
     tips = tip_flags(args.tip_ages, args.g)
     if four_state:

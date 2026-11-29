@@ -575,10 +575,8 @@ vector<Cell_row> ARG::cell_rows() {
     for (auto &g : genotype_likelihoods) {
         Cell_row r = {g.pos, {-1, -1}, {0, 0}};
         for (int h = 0; h < 2; h++) {
-            if (g.leaves[h] != nullptr) {
-                r.leaf[h] = g.leaves[h]->index;
-                r.state[h] = g.leaves[h]->get_state(g.pos);
-            }
+            r.leaf[h] = g.leaves[h]->index;
+            r.state[h] = cell_allele(g, g.leaves[h], g.pos);
         }
         rows.push_back(r);
     }
@@ -586,11 +584,11 @@ vector<Cell_row> ARG::cell_rows() {
 }
 
 void ARG::read_cells(string filename) {
-    for (const Cell_row &r : read_sample_file(filename).cells) {
+    vector<Cell_row> cells = read_sample_file(filename).cells;
+    for (size_t i = 0; i < cells.size(); i++) {
+        const Cell_row &r = cells[i];
         for (int h = 0; h < 2; h++) {
-            if (r.leaf[h] >= 0) {
-                node_list[r.leaf[h]]->write_state(r.pos, r.state[h]);
-            }
+            node_list[r.leaf[h]]->write_state(r.pos, cell_code(genotype_likelihoods[i], r.state[h]));
         }
     }
 }
@@ -958,40 +956,44 @@ void ARG::emission_single(const Flat_tree &flat, const Tree_order &t, double uni
 void ARG::cell_sum_site(const Flat_tree &flat, const Tree_order &t, double unit, const Genotype_likelihood &g, Node *leaf, Node *query, Peel &p, Site_messages &s) {
     int j = g.leaves[0] == leaf ? 0 : 1;
     Node *partner = g.leaves[1 - j];
-    double prior[2] = {};
-    root_prior(prior);
+    int S = model.states;
+    Msg prior = {};
+    root_prior(prior.data());
     double scale = 0;
-    int sets = partner == nullptr ? 1 : 2;
+    int A = g.alleles, sets = A;
     s.alt.resize(sets - 1);
-    for (int h = 0; h < sets; h++) {
-        Site_messages &x = h == 0 ? s : s.alt[0];
-        Msg tip;
-        for (int q = 0; q < 2; q++) {
-            tip[q] = g.L[j == 0 ? q + 2*h : h + 2*q];
+    auto cell_tip = [&](int h) {
+        Msg tip = {};
+        for (int q = 0; q < A; q++) {
+            tip[count_index(cell_code(g, q))] = g.L[j == 0 ? q + A*h : h + A*q];
         }
-        emission_site(flat, t, unit, g.pos, query, p, x, -1, nullptr, partner, h, leaf, tip);
+        return tip;
+    };
+    for (int h = 0; h < sets; h++) {
+        Site_messages &x = h == 0 ? s : s.alt[h - 1];
+        emission_site(flat, t, unit, g.pos, query, p, x, -1, nullptr, partner, cell_code(g, h), leaf, cell_tip(h));
         int k = query->flat_index;
         x.nu = x.in[k];
         Msg nu_empty = p.empty[k];
-        if (sets == 2 and !p.in_main[leaf->flat_index] and !p.in_main[partner->flat_index]) {
-            for (int q = 0; q < 2; q++) {
-                tip[q] = g.L[j == 0 ? q + 2 : 1 + 2*q];
-            }
-            peel_site(flat, t, unit, g.pos, p, -1, nullptr, partner, 1, leaf, tip);
-            for (int q = 0; q < 2; q++) {
-                x.nu[q] += p.msg[k][q];
-                nu_empty[q] += p.empty[k][q];
+        if (sets > 1 and !p.in_main[leaf->flat_index] and !p.in_main[partner->flat_index]) {
+            for (int other = 1; other < sets; other++) {
+                peel_site(flat, t, unit, g.pos, p, -1, nullptr, partner, cell_code(g, other), leaf, cell_tip(other));
+                for (int q = 0; q < S; q++) {
+                    x.nu[q] += p.msg[k][q];
+                    nu_empty[q] += p.empty[k][q];
+                }
             }
             sets = 1;
             s.alt.clear();
         }
-        double e = 0, z = 0;
-        for (int q = 0; q < 2; q++) {
+        double e = 0, z = 0, nu_sum = 0;
+        for (int q = 0; q < S; q++) {
             e += prior[q]*p.empty[t.top][q]*nu_empty[q];
             z += prior[q]*x.in[t.top][q];
+            nu_sum += x.nu[q];
         }
         x.empty_term = (1 - penalty)*e;
-        scale += z*(x.nu[0] + x.nu[1]);
+        scale += z*nu_sum;
     }
     s.scale = scale;
 }
@@ -1112,16 +1114,17 @@ static void path_peel(const Site_model &model, const Flat_tree &flat, const Tree
 }
 
 void ARG::entry_weights(const Flat_tree &flat, const Tree_order &t, double unit, double pos, const Genotype_likelihood &g, Peel &p, double *w) {
-    int nc = g.leaves[1] == nullptr ? 2 : 4;
+    int nc = cell_count(g);
     p.leaf[0] = t.index_of(flat, g.leaves[0]);
-    p.leaf[1] = g.leaves[1] == nullptr ? -1 : t.index_of(flat, g.leaves[1]);
+    p.leaf[1] = t.index_of(flat, g.leaves[1]);
     p.in_path.assign(flat.parents.size(), 0);
     p.path.clear();
-    int other[2] = {p.count[0], p.count[1]};
-    for (int j = 0; j < 2 and p.leaf[j] >= 0; j++) {
+    int other[max_states];
+    copy(p.count, p.count + max_states, other);
+    for (int j = 0; j < 2; j++) {
         int k = p.leaf[j];
         if (!p.missing[k]) {
-            other[(int) g.leaves[j]->get_state(pos)] -= 1;
+            other[count_index((int) g.leaves[j]->get_state(pos))] -= 1;
         }
         size_t below = p.path.size();
         p.in_path[k] = 1;
@@ -1137,11 +1140,14 @@ void ARG::entry_weights(const Flat_tree &flat, const Tree_order &t, double unit,
             w[c] = 0;
             continue;
         }
-        bool seen[2] = {other[0] > 0, other[1] > 0};
-        for (int j = 0; j < 2 and p.leaf[j] >= 0; j++) {
-            int h = j == 0 ? (c & 1) : (c >> 1);
-            p.alt[p.leaf[j]] = p.missing[p.leaf[j]] ? p.msg[p.leaf[j]] : leaf_message(h);
-            seen[h] = seen[h] or !p.missing[p.leaf[j]];
+        bool seen[max_states];
+        for (int b = 0; b < max_states; b++) {
+            seen[b] = other[b] > 0;
+        }
+        for (int j = 0; j < 2; j++) {
+            int code = cell_code(g, cell_allele_of(g, c, j));
+            p.alt[p.leaf[j]] = p.missing[p.leaf[j]] ? p.msg[p.leaf[j]] : leaf_message(code);
+            seen[count_index(code)] = seen[count_index(code)] or !p.missing[p.leaf[j]];
         }
         path_peel(model, flat, t, unit, p, p.alt);
         const Msg &top = p.in_path[t.top] ? p.alt[t.top] : p.msg[t.top];
@@ -1150,23 +1156,23 @@ void ARG::entry_weights(const Flat_tree &flat, const Tree_order &t, double unit,
 }
 
 void ARG::set_entry(const Flat_tree &flat, const Tree_order &t, double unit, double pos, const Genotype_likelihood &g, int c, Peel &p) {
-    for (int j = 0; j < 2 and p.leaf[j] >= 0; j++) {
-        int h = j == 0 ? (c & 1) : (c >> 1);
+    for (int j = 0; j < 2; j++) {
+        int code = cell_code(g, cell_allele_of(g, c, j));
         int k = p.leaf[j];
         if (!p.missing[k]) {
-            p.count[(int) g.leaves[j]->get_state(pos)] -= 1;
-            p.count[h] += 1;
-            p.msg[k] = leaf_message(h);
+            p.count[count_index((int) g.leaves[j]->get_state(pos))] -= 1;
+            p.count[count_index(code)] += 1;
+            p.msg[k] = leaf_message(code);
         }
-        g.leaves[j]->write_state(pos, h);
+        g.leaves[j]->write_state(pos, code);
     }
     path_peel(model, flat, t, unit, p, p.msg);
 }
 
 double ARG::collapsed_site_value(const Flat_tree &flat, const Tree_order &t, double unit, double pos, const Genotype_likelihood &g, Peel &p) {
-    int nc = g.leaves[1] == nullptr ? 2 : 4;
+    int nc = cell_count(g);
     peel_site(flat, t, unit, pos, p);
-    double w[4];
+    double w[16];
     entry_weights(flat, t, unit, pos, g, p, w);
     double total = 0;
     for (int c = 0; c < nc; c++) {
@@ -2018,7 +2024,7 @@ void ARG::draw_states(const Flat_tree &flat, const Tree_order &t, double unit, c
 
 void ARG::resample_site(const Flat_tree &flat, const Tree_order &t, int bin, double pos, size_t e, size_t f, Node *only, Peel &p) {
     int nb = (int) flat.parents.size();
-    double unit = penalty*thetas[bin]/(coordinates[bin + 1] - coordinates[bin]);
+    double unit = penalty*thetas[bin]/(coordinates[bin + 1] - coordinates[bin])*(augment ? column_rate(pos) : 1.0);
     double prior[max_states];
     root_prior(prior);
     peel_site(flat, t, unit, pos, p);
@@ -2031,8 +2037,8 @@ void ARG::resample_site(const Flat_tree &flat, const Tree_order &t, int bin, dou
     }
     for (size_t i : active) {
         Genotype_likelihood &g = genotype_likelihoods[i];
-        int nc = g.leaves[1] == nullptr ? 2 : 4;
-        double w[4];
+        int nc = cell_count(g);
+        double w[16];
         entry_weights(flat, t, unit, pos, g, p, w);
         double total = 0;
         for (int c = 0; c < nc; c++) {
@@ -2052,7 +2058,7 @@ void ARG::resample_site(const Flat_tree &flat, const Tree_order &t, int bin, dou
     for (int k = 0; k < nb; k++) {
         mismatches += k != t.top and !p.missing[k] and state[k] != state[t.up[k]];
     }
-    if (mismatches == 1) {
+    if (mismatches == 1 and model.branch_product) {
         // one mutation: redraw its branch and the root state together, since single-genotype updates cannot move it
         vector<bool> free(nb, false);
         vector<array<int, 2>> pairs;
@@ -2061,16 +2067,14 @@ void ARG::resample_site(const Flat_tree &flat, const Tree_order &t, int bin, dou
         for (size_t i : active) {
             Genotype_likelihood &g = genotype_likelihoods[i];
             int a = t.index_of(flat, g.leaves[0]);
-            int b = g.leaves[1] == nullptr ? -1 : t.index_of(flat, g.leaves[1]);
+            int b = t.index_of(flat, g.leaves[1]);
             pairs.push_back({a, b});
             factor.push_back(g.L);
             for (int k : {a, b}) {
-                if (k >= 0) {
-                    free[k] = true;
-                    under[k].assign(nb, 0);
-                    for (int q = k; q >= 0; q = t.up[q]) {
-                        under[k][q] = 1;
-                    }
+                free[k] = true;
+                under[k].assign(nb, 0);
+                for (int q = k; q >= 0; q = t.up[q]) {
+                    under[k][q] = 1;
                 }
             }
         }
@@ -2097,7 +2101,7 @@ void ARG::resample_site(const Flat_tree &flat, const Tree_order &t, int bin, dou
                 auto s = [&](int k) { return under[k][b] ? 1 - r : r; };
                 double x = prior[r]*unit*flat.lengths[b];
                 for (size_t i = 0; i < pairs.size(); i++) {
-                    x *= factor[i][s(pairs[i][0]) + (pairs[i][1] < 0 ? 0 : 2*s(pairs[i][1]))];
+                    x *= factor[i][s(pairs[i][0]) + 2*s(pairs[i][1])];
                 }
                 w[2*b + r] = x;
                 total += x;
@@ -2122,12 +2126,10 @@ void ARG::resample_site(const Flat_tree &flat, const Tree_order &t, int bin, dou
     }
     for (size_t i : active) {
         for (Node *l : genotype_likelihoods[i].leaves) {
-            if (l == nullptr) {
-                continue;
-            }
             int k = t.index_of(flat, l);
-            if (!p.missing[k] and l->get_state(pos) != state[k]) {
-                l->write_state(pos, state[k]);
+            int code = model.branch_product ? state[k] : 1 << state[k];
+            if (!p.missing[k] and l->get_state(pos) != code) {
+                l->write_state(pos, code);
             }
         }
     }

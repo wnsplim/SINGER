@@ -200,20 +200,6 @@ static int parse_likelihood(const string &s, bool gl, int count, double *G) {
     return *max_element(G, G + count) > *min_element(G, G + count) ? 1 : 0;
 }
 
-static string single_alt(const vector<string> &alts) {
-    string found = "";
-    for (const string &a : alts) {
-        if (a == "<*>" or a == "<NON_REF>") {
-            continue;
-        }
-        if (!found.empty()) {
-            return "";
-        }
-        found = a;
-    }
-    return found;
-}
-
 static int iupac_mask(const string &allele) {
     const string seq_nt16_str = "=ACMGRSVTWYHKDBN";
     size_t mask = allele.size() == 1 ? seq_nt16_str.find(toupper(allele[0])) : 0;
@@ -813,7 +799,7 @@ string Data_reader::selected_chrom() {
     return chrom_name;
 }
 
-int Data_reader::parse_genotype(const string &field, int expected_ploidy, int *calls, bool &unphased) {
+int Data_reader::parse_genotype(const string &field, int expected_ploidy, int *calls, bool &unphased, int k) {
     size_t stop = field.find(':');
     if (stop == string::npos) {
         stop = field.size();
@@ -829,10 +815,8 @@ int Data_reader::parse_genotype(const string &field, int expected_ploidy, int *c
         if (n == 0 and j < stop) {
             separator = field[j];
         }
-        if (j == i + 1 and field[i] == '0') {
-            calls[n] = 0;
-        } else if (j == i + 1 and field[i] == '1') {
-            calls[n] = 1;
+        if (j == i + 1 and field[i] >= '0' and field[i] < '0' + k) {
+            calls[n] = field[i] - '0';
         } else {
             calls[n] = -1;
         }
@@ -913,7 +897,20 @@ void Data_reader::read_calls(double start_pos, double end_pos) {
     }
 }
 
-Data_reader::Record_likelihood Data_reader::record_likelihood(long long pos, const string &ref, const string &alt, const string &format) {
+static int genotype_index(int a, int b) {
+    return a > b ? a*(a + 1)/2 + b : b*(b + 1)/2 + a;
+}
+
+Genotype_entry Data_reader::genotype_entry(double x, int individual, int k, const double *L, const vector<string> &alleles) {
+    Genotype_entry e = {x, {2*individual, 2*individual + 1}, k, {}, {}};
+    copy(L, L + 16, e.L);
+    for (int a = 0; a < k; a++) {
+        e.base[a] = base_mask(alleles[a][0]);
+    }
+    return e;
+}
+
+Data_reader::Record_likelihood Data_reader::record_likelihood(long long pos, const vector<string> &alleles, const string &format) {
     Record_likelihood r;
     vector<string> keys = split(format, ':');
     int gi = (int) (find(keys.begin(), keys.end(), "GL") - keys.begin());
@@ -924,19 +921,21 @@ Data_reader::Record_likelihood Data_reader::record_likelihood(long long pos, con
     if (it == call_records.end()) {
         return r;
     }
+    int k = (int) alleles.size();
     for (const Call_record &c : it->second) {
-        int j = (int) (find(c.alts.begin(), c.alts.end(), alt) - c.alts.begin()) + 1;
-        bool direct = c.ref == ref and j <= (int) c.alts.size();
-        bool swapped = !direct and single_alt(c.alts) == ref and c.ref == alt;
-        if (!direct and !swapped) {
+        vector<string> own = {c.ref};
+        own.insert(own.end(), c.alts.begin(), c.alts.end());
+        vector<int> index(k);
+        bool mapped = true;
+        for (int a = 0; a < k and mapped; a++) {
+            index[a] = (int) (find(own.begin(), own.end(), alleles[a]) - own.begin());
+            mapped = index[a] < (int) own.size();
+        }
+        if (!mapped) {
             continue;
         }
-        if (swapped) {
-            j = (int) (find(c.alts.begin(), c.alts.end(), ref) - c.alts.begin()) + 1;
-        }
-        int alleles = (int) c.alts.size() + 1;
-        int b = j*(j + 1)/2;
-        r.swapped = swapped;
+        int m = (int) own.size();
+        r.swapped = !four_state and index[0] != 0;
         r.call_gl = c.gl;
         r.call_values.assign(call_column.size(), "");
         for (int i = 0; i < (int) call_column.size(); i++) {
@@ -944,19 +943,23 @@ Data_reader::Record_likelihood Data_reader::record_likelihood(long long pos, con
                 continue;
             }
             vector<string> v = split(c.values[call_column[i]], ',');
-            if ((int) v.size() == alleles*(alleles + 1)/2) {
-                r.call_values[i] = swapped ? v[b + j] + "," + v[b] + "," + v[0] : v[0] + "," + v[b] + "," + v[b + j];
-            } else if ((int) v.size() == alleles) {
-                r.call_values[i] = swapped ? v[j] + "," + v[0] : v[0] + "," + v[j];
+            string out;
+            if ((int) v.size() == m*(m + 1)/2) {
+                for (int b = 0; b < k; b++) {
+                    for (int a = 0; a <= b; a++) {
+                        out += (out.empty() ? "" : ",") + v[genotype_index(index[a], index[b])];
+                    }
+                }
             }
+            r.call_values[i] = out;
         }
         break;
     }
     return r;
 }
 
-bool Data_reader::sample_likelihood(const Record_likelihood &r, int sample, const string &field, double *G, bool &from_calls, bool &flat) {
-    int count = ploidy == 1 ? 2 : 3;
+bool Data_reader::sample_likelihood(const Record_likelihood &r, int sample, const string &field, double *G, bool &from_calls, bool &flat, int k) {
+    int count = k*(k + 1)/2;
     from_calls = false;
     flat = false;
     if (r.field >= 0) {
@@ -980,28 +983,32 @@ bool Data_reader::sample_likelihood(const Record_likelihood &r, int sample, cons
     return false;
 }
 
-bool Data_reader::state_likelihoods(int n, int *calls, bool unphased, bool het, const double *G, double *L, int &alleles) {
-    int nc = ploidy == 1 ? 2 : 4;
+bool Data_reader::state_likelihoods(int n, int *calls, bool unphased, bool het, const double *G, double *L, int &alleles, int k) {
+    int nc = k*k;
     int start = 0;
-    if (ploidy == 1) {
-        L[0] = G[0];
-        L[1] = G[1];
-        L[2] = L[3] = 0;
-        start = calls[0] >= 0 ? calls[0] : G[1] > G[0] ? 1 : 0;
-    } else if (n == 2 and calls[0] >= 0 and calls[1] >= 0 and !unphased and !het) {
-        int a = calls[0], b = calls[1];
-        L[0] = G[0];
-        L[1] = a == b or a == 1 ? G[1] : 0;
-        L[2] = a == b or b == 1 ? G[1] : 0;
-        L[3] = G[2];
-        start = a + 2*b;
+    fill(L, L + 16, 0.0);
+    for (int b = 0; b < k; b++) {
+        for (int a = 0; a < k; a++) {
+            L[a + k*b] = G[genotype_index(a, b)];
+        }
+    }
+    if (n == 2 and calls[0] >= 0 and calls[1] >= 0 and !unphased and !het) {
+        if (!four_state and calls[0] != calls[1]) {
+            L[calls[1] + k*calls[0]] = 0;
+        }
+        start = calls[0] + k*calls[1];
+    } else if (het or (unphased and calls[0] >= 0 and calls[1] >= 0)) {
+        start = het ? calls[0] + k*calls[1] : min(calls[0], calls[1]) + k*max(calls[0], calls[1]);
     } else {
-        L[0] = G[0];
-        L[1] = L[2] = G[1];
-        L[3] = G[2];
-        int best = G[1] > G[0] ? 1 : 0;
-        best = G[2] > G[best] ? 2 : best;
-        start = het ? calls[0] + 2*calls[1] : unphased and calls[0] >= 0 and calls[1] >= 0 ? 2 : best == 0 ? 0 : best == 1 ? 2 : 3;
+        int best = 0;
+        for (int i = 1; i < k*(k + 1)/2; i++) {
+            best = G[i] > G[best] ? i : best;
+        }
+        int b = 0;
+        while ((b + 1)*(b + 2)/2 <= best) {
+            b++;
+        }
+        start = best - b*(b + 1)/2 + k*b;
     }
     if (L[start] == 0) {
         start = (int) (max_element(L, L + nc) - L);
@@ -1013,44 +1020,58 @@ bool Data_reader::state_likelihoods(int n, int *calls, bool unphased, bool het, 
         L[c] /= top;
         other = other or (c != start and L[c] > 0);
         if (L[c] > 0) {
-            alleles |= ploidy == 1 ? 1 << c : (1 << (c & 1)) | (1 << (c >> 1));
+            alleles |= (1 << (c % k)) | (1 << (c / k));
         }
     }
-    calls[0] = start & 1;
-    if (ploidy == 2) {
-        calls[1] = start >> 1;
-    }
+    calls[0] = start % k;
+    calls[1] = start / k;
     return other;
 }
 
-bool Data_reader::variant_site(int alt_count, int haplotypes, int alleles) {
-    if (alt_count >= 1 and alt_count < haplotypes) {
-        return true;
+bool Data_reader::variant_site(int nonref_count, int haplotypes, int called, int alleles) {
+    if (four_state) {
+        return (called | alleles) != 0;
     }
-    return (alleles >> (alt_count == 0 ? 1 : 0)) & 1;
+    return (nonref_count >= 1 and nonref_count < haplotypes) or __builtin_popcount(called | alleles) >= 2;
 }
 
-Data_reader::Genotype_read Data_reader::read_genotype(const string &field, int individual, double x, long long pos, const Record_likelihood *r, bool known) {
+vector<string> Data_reader::snp_alleles(const string &ref, const string &alt) {
+    vector<string> alleles = {ref};
+    vector<string> alts = split(alt, ',');
+    alleles.insert(alleles.end(), alts.begin(), alts.end());
+    if (ref.size() != 1 or (!four_state and alts.size() != 1)) {
+        return {};
+    }
+    for (const string &a : alts) {
+        if (a.size() != 1) {
+            return {};
+        }
+    }
+    return alleles;
+}
+
+Data_reader::Genotype_read Data_reader::read_genotype(const string &field, int individual, double x, long long pos, const Record_likelihood *r, int k, bool known) {
     Genotype_read g;
     bool unphased;
-    g.n = parse_genotype(field, ploidy, g.calls, unphased);
+    g.n = parse_genotype(field, ploidy, g.calls, unphased, k);
     check_ploidy(field, g.n, ploidy, g.calls, pos, individual);
     if (sample_masked(individual, x)) {
         g.calls[0] = g.calls[1] = -1;
         return g;
     }
     g.het = phase and known and g.n == 2 and g.calls[0] >= 0 and g.calls[1] >= 0 and g.calls[0] != g.calls[1];
-    double G[3];
+    double G[10];
     bool flat = false;
-    if (r != nullptr and sample_likelihood(*r, individual, field, G, g.from_calls, flat)) {
+    if (r != nullptr and sample_likelihood(*r, individual, field, G, g.from_calls, flat, k)) {
         g.likelihood = true;
-        g.entry = state_likelihoods(g.n, g.calls, unphased, g.het, G, g.L, g.alleles);
+        g.entry = state_likelihoods(g.n, g.calls, unphased, g.het, G, g.L, g.alleles, k);
         g.n = ploidy;
     } else if (flat) {
         g.calls[0] = g.calls[1] = -1;
     } else if (g.het) {
-        const double G_het[3] = {0, 1, 0};
-        g.entry = state_likelihoods(g.n, g.calls, unphased, true, G_het, g.L, g.alleles);
+        double G_het[10] = {};
+        G_het[genotype_index(g.calls[0], g.calls[1])] = 1;
+        g.entry = state_likelihoods(g.n, g.calls, unphased, true, G_het, g.L, g.alleles, k);
     } else if (unphased) {
         g.calls[0] = g.calls[1] = -1;
         g.unphased_missing = true;
@@ -1193,31 +1214,43 @@ void Data_reader::add_call_sites(double start_pos) {
         if (input_positions.count(pos) > 0 or in_mask(x)) {
             continue;
         }
-        string ref = p.second.front().ref, alt = single_alt(p.second.front().alts);
-        if (ref.size() != 1 or alt.size() != 1 or p.second.size() > 1) {
+        const Call_record &c = p.second.front();
+        vector<string> site_alleles = {c.ref};
+        for (const string &a : c.alts) {
+            if (a != "<*>" and a != "<NON_REF>") {
+                site_alleles.push_back(a);
+            }
+        }
+        bool snp = c.ref.size() == 1 and (four_state or site_alleles.size() == 2);
+        for (const string &a : site_alleles) {
+            snp = snp and a.size() == 1;
+        }
+        if (!snp or p.second.size() > 1) {
             unassayed_sites.push_back(x);
             continue;
         }
-        Record_likelihood r = record_likelihood(pos, ref, alt, "");
+        int k = (int) site_alleles.size();
+        Record_likelihood r = record_likelihood(pos, site_alleles, "");
         vector<int> state(haplotypes, -1);
         vector<Genotype_entry> found;
-        int from_file = 0, alt_count = 0, alleles = 0;
+        int from_file = 0, nonref = 0, called = 0, alleles = 0;
         for (int i = 0; i < (int) call_column.size(); i++) {
-            Genotype_read g = read_genotype("", i, x, pos, &r);
+            Genotype_read g = read_genotype("", i, x, pos, &r, k);
             if (!g.likelihood) {
                 continue;
             }
             from_file += 1;
             alleles |= g.alleles;
             if (g.entry) {
-                found.push_back({x, {ploidy*i, ploidy == 2 ? ploidy*i + 1 : -1}, {g.L[0], g.L[1], g.L[2], g.L[3]}});
+                found.push_back(genotype_entry(x, i, k, g.L, site_alleles));
             }
-            for (int k = 0; k < ploidy; k++) {
-                state[ploidy*i + k] = g.calls[k];
-                alt_count += g.calls[k] == 1;
+            for (int h = 0; h < ploidy; h++) {
+                state[ploidy*i + h] = g.calls[h];
+                nonref += g.calls[h] >= 1;
+                called |= 1 << g.calls[h];
             }
         }
-        if (!variant_site(alt_count, haplotypes, alleles)) {
+        if (!variant_site(nonref, haplotypes, called, alleles)) {
             continue;
         }
         added = true;
@@ -1227,7 +1260,7 @@ void Data_reader::add_call_sites(double start_pos) {
         entries.insert(entries.end(), found.begin(), found.end());
         entry_sites.push_back(x);
         for (int h = 0; h < haplotypes; h++) {
-            if (state[h] == 1) {
+            if (state[h] >= 1) {
                 derived_sites[h].push_back(x);
             } else if (state[h] < 0 and !sample_masked(h/ploidy, x)) {
                 missing_sites[h].push_back(x);
@@ -1293,6 +1326,26 @@ void Data_reader::mask_deletions(double start_pos, double end_pos) {
     merge_intervals(masked);
 }
 
+void Data_reader::add_called_site(const vector<int> &calls, const vector<string> &alleles, double x, int &valid_mutation) {
+    int nonref = 0, called = 0;
+    for (int c : calls) {
+        nonref += c >= 1;
+        called |= c >= 0 ? 1 << c : 0;
+    }
+    if (!variant_site(nonref, (int) calls.size(), called, 0)) {
+        return;
+    }
+    valid_mutation += 1;
+    for (int i = 0; i < (int) calls.size(); i++) {
+        if (calls[i] >= 1) {
+            derived_sites[i].push_back(x);
+        }
+        if (calls[i] >= 0) {
+            site_states[i].push_back({x, base_mask(alleles[calls[i]][0])});
+        }
+    }
+}
+
 void Data_reader::naive_read_sites(double start_pos, double end_pos) {
     Vcf_reader file(input, selected_chrom());
     string line;
@@ -1328,7 +1381,8 @@ void Data_reader::naive_read_sites(double start_pos, double end_pos) {
             prev_pos = pos;
             continue;
         }
-        if (ref.size() != 1 or alt.size() != 1) {
+        vector<string> alleles = snp_alleles(ref, alt);
+        if (alleles.empty()) {
             removed_mutation += 1;
             prev_pos = pos;
             continue;
@@ -1340,29 +1394,17 @@ void Data_reader::naive_read_sites(double start_pos, double end_pos) {
         }
         Record_likelihood r;
         if (genotype_lik) {
-            r = record_likelihood(pos, ref, alt, format);
+            r = record_likelihood(pos, alleles, format);
         }
         int individual_index = 0;
         while (iss >> genotype) {
-            Genotype_read g = read_genotype(genotype, individual_index, pos - start_pos, pos, genotype_lik ? &r : nullptr);
+            Genotype_read g = read_genotype(genotype, individual_index, pos - start_pos, pos, genotype_lik ? &r : nullptr, (int) alleles.size());
             for (int k = 0; k < ploidy; k++) {
                 calls[ploidy*individual_index + k] = k < g.n ? g.calls[k] : -1;
             }
             individual_index += 1;
         }
-        int genotype_sum = count(calls.begin(), calls.end(), 1);
-        if (genotype_sum >= 1 and genotype_sum < calls.size()) {
-            valid_mutation += 1;
-            int masks[2] = {base_mask(ref[0]), base_mask(alt[0])};
-            for (int i = 0; i < calls.size(); i++) {
-                if (calls[i] == 1) {
-                    derived_sites[i].push_back(pos - start_pos);
-                }
-                if (calls[i] >= 0) {
-                    site_states[i].push_back({pos - start_pos, masks[calls[i] == 1]});
-                }
-            }
-        }
+        add_called_site(calls, alleles, pos - start_pos, valid_mutation);
     }
     cout << "valid mutations: " << valid_mutation << endl;
     cout << "removed mutations: " << removed_mutation << endl;
@@ -1412,7 +1454,8 @@ void Data_reader::guide_read_sites(double start, double end) {
             prev_pos = pos;
             continue;
         }
-        if (ref.size() != 1 or alt.size() != 1) {
+        vector<string> alleles = snp_alleles(ref, alt);
+        if (alleles.empty()) {
             removed_mutation += 1;
             prev_pos = pos;
             continue;
@@ -1424,14 +1467,14 @@ void Data_reader::guide_read_sites(double start, double end) {
         }
         Record_likelihood r;
         if (genotype_lik) {
-            r = record_likelihood(pos, ref, alt, format);
+            r = record_likelihood(pos, alleles, format);
         }
         int individual_index = 0;
         while (iss >> genotype) {
             if (calls.size() < 2*individual_index + 2) {
                 calls.resize(2*individual_index + 2, -1);
             }
-            Genotype_read g = read_genotype(genotype, individual_index, pos - start, pos, genotype_lik ? &r : nullptr);
+            Genotype_read g = read_genotype(genotype, individual_index, pos - start, pos, genotype_lik ? &r : nullptr, (int) alleles.size());
             for (int k = 0; k < 2; k++) {
                 calls[2*individual_index + k] = k < g.n ? g.calls[k] : -1;
             }
@@ -1445,19 +1488,7 @@ void Data_reader::guide_read_sites(double start, double end) {
         if (site_states.size() != calls.size()) {
             site_states.assign(calls.size(), {});
         }
-        int genotype_sum = count(calls.begin(), calls.end(), 1);
-        if (genotype_sum >= 1 and genotype_sum < calls.size()) {
-            valid_mutation += 1;
-            int masks[2] = {base_mask(ref[0]), base_mask(alt[0])};
-            for (int i = 0; i < calls.size(); i++) {
-                if (calls[i] == 1) {
-                    derived_sites[i].push_back(pos - start);
-                }
-                if (calls[i] >= 0) {
-                    site_states[i].push_back({pos - start, masks[calls[i] == 1]});
-                }
-            }
-        }
+        add_called_site(calls, alleles, pos - start, valid_mutation);
     }
     if (valid_mutation < 3) {
         cerr << "there are too few variants in this region, algorithm not run" << endl;
@@ -1499,7 +1530,8 @@ void Data_reader::scan_missing(double start_pos, double end_pos) {
             prev_pos = pos;
             continue;
         }
-        if (ref.size() > 1 or alt.size() > 1) {
+        vector<string> site_alleles = snp_alleles(ref, alt);
+        if (site_alleles.empty()) {
             if (!padding_first(ref, alt) or next_at(file, chrom, pos)) {
                 unassayed_sites.push_back(pos - start_pos);
             }
@@ -1512,23 +1544,23 @@ void Data_reader::scan_missing(double start_pos, double end_pos) {
             prev_pos = pos;
             continue;
         }
-        int individual = 0;
+        int individual = 0, k = (int) site_alleles.size();
         vector<int> missing_haplotypes;
-        bool known[2] = {is_unambiguous(ref), is_unambiguous(alt)};
-        bool use_likelihood = genotype_lik and known[0] and known[1];
+        bool known = all_of(site_alleles.begin(), site_alleles.end(), is_unambiguous);
+        bool use_likelihood = genotype_lik and known;
         Record_likelihood r;
         if (use_likelihood) {
-            r = record_likelihood(pos, ref, alt, format);
+            r = record_likelihood(pos, site_alleles, format);
             swapped_records += r.swapped;
         }
         vector<Genotype_entry> found;
         double x = pos - start_pos;
         bool any_likelihood = false;
-        int alt_count = 0, alleles = 0, with_likelihood = 0, hets = 0;
+        int nonref = 0, called = 0, alleles = 0, with_likelihood = 0, hets = 0;
         while (iss >> genotype) {
-            Genotype_read g = read_genotype(genotype, individual, x, pos, use_likelihood ? &r : nullptr, known[0] and known[1]);
+            Genotype_read g = read_genotype(genotype, individual, x, pos, use_likelihood ? &r : nullptr, k, known);
             if (g.entry) {
-                found.push_back({x, {ploidy*individual, ploidy == 2 ? ploidy*individual + 1 : -1}, {g.L[0], g.L[1], g.L[2], g.L[3]}});
+                found.push_back(genotype_entry(x, individual, k, g.L, site_alleles));
                 with_likelihood += g.likelihood;
                 hets += g.het;
             }
@@ -1536,16 +1568,17 @@ void Data_reader::scan_missing(double start_pos, double end_pos) {
             any_likelihood = any_likelihood or g.likelihood;
             alleles |= g.alleles;
             unphased_masked += g.unphased_missing;
-            for (int k = 0; k < ploidy; k++) {
-                int c = k < g.n ? g.calls[k] : -1;
+            for (int h = 0; h < ploidy; h++) {
+                int c = h < g.n ? g.calls[h] : -1;
                 if (c < 0) {
-                    missing_haplotypes.push_back(ploidy*individual + k);
+                    missing_haplotypes.push_back(ploidy*individual + h);
                 }
-                alt_count += c == 1;
+                nonref += c >= 1;
+                called |= c >= 0 ? 1 << c : 0;
             }
             individual += 1;
         }
-        bool entry_site = !found.empty() and variant_site(alt_count, ploidy*individual, alleles);
+        bool entry_site = !found.empty() and variant_site(nonref, ploidy*individual, called, alleles);
         if (entry_site) {
             entries.insert(entries.end(), found.begin(), found.end());
             entry_sites.push_back(x);

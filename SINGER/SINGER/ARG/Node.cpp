@@ -82,7 +82,7 @@ void Node::write_state(double pos, double s) {
         } else {
             it = mutation_sites.begin() + (cur > at ? cur - 1 : cur);
         }
-    } else if (s == 1) {
+    } else {
         set_site(pos, s);
     }
 }

@@ -72,7 +72,9 @@ inline void transmit_up(const double *T, int S, bool product, const Msg &a, Msg 
 struct Genotype_likelihood {
     double pos;
     Node *leaves[2];
-    double L[4];
+    int alleles;
+    double L[16];
+    int base[4];
 };
 
 struct Mutation_row {
@@ -179,6 +181,7 @@ struct Site_messages {
     double rate = 1;
     double T = 0;
     int base = -1;
+    int partner = -1;
 };
 
 enum Join_kind : unsigned char { E1, E2, ROOT };
@@ -343,6 +346,19 @@ public:
 
     Msg leaf_message(int code) const;
 
+    int cell_code(const Genotype_likelihood &g, int h) const { return model.branch_product ? h : g.base[h]; }
+
+    int cell_allele(const Genotype_likelihood &g, Node *leaf, double pos) const {
+        int s = (int) leaf->get_state(pos);
+        return model.branch_product ? s : (int) (find(g.base, g.base + g.alleles, s) - g.base);
+    }
+
+    int cell_count(const Genotype_likelihood &g) const { return g.alleles*g.alleles; }
+
+    int cell_allele_of(const Genotype_likelihood &g, int c, int j) const { return j == 0 ? c % g.alleles : c / g.alleles; }
+
+    int count_index(int code) const { return model.branch_product ? code : __builtin_ctz(code); }
+
     void peel_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Peel &p, int base = -1, const vector<char> *forced_missing = nullptr, Node *partner = nullptr, int partner_state = 0, Node *leaf = nullptr, const Msg &tip = ones);
 
     double root_value(const Msg &top, bool seen0, bool seen1) const;
@@ -411,7 +427,13 @@ public:
 
     void pattern_groups(int bin, vector<Pattern_group> &out);
 
-    void history_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Node *query, Site_messages &s);
+    void history_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Node *query, Site_messages &s, const Msg *weights = nullptr);
+
+    void history_cell_site(const Flat_tree &flat, const Tree_order &t, double unit, const Genotype_likelihood &g, Node *query, Site_messages &s);
+
+    void cell_join_weights(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, const Genotype_likelihood &g, Node *query, const Branch &br, double time, double u, double *w);
+
+    void draw_cells(map<double, Branch> &joins, map<double, Branch> &added, double x, double y);
 
     void history_pattern(const Flat_tree &flat, const Tree_order &t, double unit, const vector<char> &forced, Node *query, Site_messages &s);
 
