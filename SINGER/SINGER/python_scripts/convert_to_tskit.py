@@ -18,6 +18,7 @@ def read_blocks(input_prefix):
 
 def write_trees(input_prefix, output_prefix, start, end, step, vcf_file=None):
     prefixes, offsets, length = read_blocks(input_prefix)
+    names = None if vcf_file is None else vcf_io.sample_names(vcf_file)
     for i in range(start, end, step):
         files = [arg_io.sample_file(p, i) for p in prefixes]
         for f in files:
@@ -27,13 +28,12 @@ def write_trees(input_prefix, output_prefix, start, end, step, vcf_file=None):
         rescaled = all(s['rescaled'] is not None for s in samples)
         if any(s['rescaled'] is not None for s in samples) and not rescaled:
             sys.exit("Some blocks have rescaled node times and some do not: " + ", ".join(files))
-        tables = arg_io.read_long_ARG(files, offsets, length)
+        tables = arg_io.read_long_ARG(samples, offsets, length)
         arg_io.add_provenance(tables, 'convert_to_tskit.py', prefixes, i, rescaled)
-        ts = tables.tree_sequence()
-        if vcf_file is not None:
-            ts = vcf_io.add_individuals_from_vcf(ts, vcf_file)
+        if names is not None:
+            vcf_io.add_individuals(tables, names, vcf_file)
         name = f"{output_prefix}_{i}.trees"
-        ts.dump(name)
+        tables.tree_sequence().dump(name)
         print(f"wrote {name}")
 
 def main():

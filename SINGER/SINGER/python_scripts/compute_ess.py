@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -11,46 +12,12 @@ def scalar_ess(x):
     n = len(x)
     d = x - x.mean()
     f = np.fft.rfft(d, 2*n)
-    lags = min(n - 1, 2000)
+    lags = n - 1
     gamma = np.fft.irfft(f*np.conj(f))[:lags]/(n - np.arange(lags))
     if gamma[0] == 0:
         return 1.0
     pairs = gamma[1:lags - 1:2] + gamma[2:lags:2]
     return n*gamma[0]/(gamma[0] + 2*(pairs*np.cumprod(pairs > 0)).sum())
-
-
-def coda_ess(X):
-    """effectiveSize of the R package coda, for each row of X."""
-    n = X.shape[1]
-    p = min(n - 1, int(np.floor(10*np.log10(n))))
-    Xc = X - X.mean(axis=1, keepdims=True)
-    r = np.stack([np.einsum("ij,ij->i", Xc[:, :n - k], Xc[:, k:]) for k in range(p + 1)], axis=1)/n
-    a = np.zeros((len(X), 0))
-    v, s = [r[:, 0]], [np.zeros(len(X))]
-    for m in range(1, p + 1):
-        phi = (r[:, m] - (a*r[:, m - 1:0:-1]).sum(axis=1))/v[-1]
-        a = np.concatenate([a - phi[:, None]*a[:, ::-1], phi[:, None]], axis=1)
-        v.append(v[-1]*(1 - phi**2))
-        s.append(a.sum(axis=1))
-    v, s = np.array(v).T, np.array(s).T
-    order = np.argmin(n*np.log(v) + 2*np.arange(p + 1), axis=1)
-    rows = np.arange(len(X))
-    spec = v[rows, order]*n/(n - order - 1)/(1 - s[rows, order])**2
-    return n*X.var(axis=1, ddof=1)/spec
-
-
-def distance_matrices(histories, n, distances):
-    """RNNI: Collienne & Gavryushkin 2021. Triplet: Brodal et al. 2013."""
-    import tree_distances
-    kids, words = tree_distances.decode(histories, n)
-
-    def rf():
-        _, ids = np.unique(words[:, n:2*n - 2].reshape(-1, words.shape[2]), axis=0, return_inverse=True)
-        return tree_distances.rf_matrix(np.sort(ids.reshape(len(words), n - 2), axis=1).astype(np.int64))
-
-    compute = {"rf": rf, "rnni": lambda: tree_distances.rnni_matrix(kids, words),
-               "triplet": lambda: tree_distances.triplet_matrix(kids)}
-    return [compute[d]() for d in distances]
 
 
 def read_summary(path):
@@ -61,64 +28,76 @@ def read_summary(path):
     return positions, names, data
 
 
-def read_trees(path):
-    with open(path, "rb") as f:
-        b = f.read()
-    k, n, interval, width = np.frombuffer(b, "<i8", 4).tolist()
-    o = 40 + 8*k
-    code = np.dtype("<u2" if width == 2 else "<u4")
-    entry = np.dtype([("index", "<i4"), ("history", code, n - 1)])
-    states, written = [], [[] for _ in range(k)]
-    while o < len(b):
-        state = int(np.frombuffer(b, "<i8", 1, o)[0])
-        m = int(np.frombuffer(b, "<i4", 1, o + 8)[0])
-        e = np.frombuffer(b, entry, m, o + 12)
-        o += 12 + entry.itemsize*m
-        for j, h in zip(e["index"].tolist(), e["history"]):
-            written[j].append((state, h.tobytes()))
-        states.append(state)
-    return n, np.array(states), written, code
+class Trees:
+    """The summary trees file: the state of each row and, for each position, the rows that wrote it and their trees."""
+
+    def __init__(self, path):
+        b = np.fromfile(path, dtype=np.uint8)
+        k, self.n, _, width = b[:32].view("<i8").tolist()
+        self.code = np.dtype("<u2" if width == 2 else "<u4")
+        size = 4 + (self.n - 1)*self.code.itemsize
+        o, starts, counts = 40 + 8*k, [], []
+        while o < len(b):
+            m = int(b[o + 8:o + 12].view("<i4")[0])
+            starts.append(o)
+            counts.append(m)
+            o += 12 + size*m
+        starts = np.array(starts)
+        self.states = b[starts[:, None] + np.arange(8)].view("<i8").ravel()
+        entries = np.concatenate([b[s + 12:s + 12 + size*m] for s, m in zip(starts, counts)])
+        del b
+        entries = entries.view(np.dtype([("index", "<i4"), ("history", self.code, self.n - 1)]))
+        rows = np.repeat(np.arange(len(starts)), counts)
+        order = np.argsort(entries["index"], kind="stable")
+        self.bounds = np.searchsorted(entries["index"][order], np.arange(k + 1))
+        self.rows = rows[order]
+        self.histories = entries["history"][order]
+
+    def draws(self, j, states):
+        """For position j and each state in the sorted array states, the row of its tree among the unique trees drawn."""
+        lo, hi = self.bounds[j], self.bounds[j + 1]
+        entry = np.searchsorted(self.states[self.rows[lo:hi]], states, side="right") - 1
+        drawn, at = np.unique(entry, return_inverse=True)
+        trees, of = np.unique(self.histories[lo + drawn], axis=0, return_inverse=True)
+        return trees.astype(np.int64), of.ravel()[at]
 
 
-def frechet_ess(D2, rows):
-    """frechetCorrelationESS, Magee et al. 2024, Eqs. 8-9."""
-    n, k = len(rows), D2.shape[0]
-    onehot = np.zeros((k, n))
-    onehot[rows, np.arange(n)] = 1
-    lagged = np.fft.irfft((np.conj(np.fft.rfft(onehot, 2*n))*np.fft.rfft(D2[:, rows], 2*n)).sum(axis=0), 2*n)[:n - 1]
-
-    def pair_sums(r, indicator):
-        before = np.cumsum(indicator, axis=1) - indicator
-        return np.concatenate([[0.0], np.cumsum(2*np.einsum("lk,kl->l", D2[r], before))])
-
-    first, last = pair_sums(rows, onehot), pair_sums(rows[::-1], onehot[:, ::-1])
-    L = n - np.arange(n - 1)
-    vf, vl = first[L]/(2*L*(L - 1)), last[L]/(2*L*(L - 1))
-    rho = np.where(vf*vl == 0, np.nan, 0.5*(vf + vl - lagged/L)/np.sqrt(vf*vl))
-
-    rho[0] = 1.0
-    pairs = rho[0:n - 2:2] + rho[1::2]
-    stop = np.flatnonzero(~(pairs > 0))
-    if len(stop) and np.isnan(pairs[stop[0]]):
-        return np.nan
-    tau = -1 + 2*np.minimum.accumulate(pairs[:stop[0] if len(stop) else len(pairs)]).sum()
-    return n/tau if tau > 0 else np.nan
+POOLS = {}
 
 
-def tree_ess(written, states, n, code, distances):
+def run(threads, job):
+    if threads == 1:
+        job(0, 1)
+        return
+    if threads not in POOLS:
+        POOLS[threads] = ThreadPoolExecutor(threads)
+    list(POOLS[threads].map(lambda t: job(t, threads), range(threads)))
+
+
+def distance_matrix(name, trees, n, threads):
+    import tree_distances
+    d = tree_distances.Distance(name, trees, n)
+    D = np.empty((len(trees), len(trees)), dtype=np.uint32)
+    run(threads, lambda t, step: tree_distances.fill_rows(d.worker(), D, t, step))
+    for i in range(0, len(D), 1024):
+        D[i:i + 1024, :i] = D[:i, i:i + 1024].T
+        block = D[i:i + 1024, i:i + 1024]
+        block[np.tril_indices(len(block), -1)] = block.T[np.tril_indices(len(block), -1)]
+    return D
+
+
+def tree_ess(trees, ids, n, distances, threads):
     """minPseudoESS, medianPseudoESS and frechetCorrelationESS, Magee et al. 2024."""
-    index = {}
-    tree = np.array([index.setdefault(h, len(index)) for _, h in written])
-    present, rows, counts = np.unique(tree[np.searchsorted([s for s, _ in written], states, side="right") - 1],
-                                      return_inverse=True, return_counts=True)
-    if len(present) == 1:
+    import tree_distances
+    if len(trees) == 1:
         return np.full((len(distances), 3), np.nan)
-    keys = list(index)
-    histories = np.array([np.frombuffer(keys[t], code) for t in present], dtype=np.int64)
+    counts = np.bincount(ids, minlength=len(trees)).astype(float)
     out = []
-    for D in distance_matrices(histories, n, distances):
-        e = coda_ess(D[:, rows])
-        out.append((e.min(), np.median(np.repeat(e, counts)), frechet_ess(D**2, rows)))
+    for name in distances:
+        D = distance_matrix(name, trees, n, threads)
+        e, quad = np.empty(len(trees)), np.empty(len(trees))
+        run(threads, lambda t, step: tree_distances.pseudo_ess(D, ids, counts, t, step, e, quad))
+        out.append((e.min(), np.median(np.repeat(e, counts.astype(np.int64))), tree_distances.frechet_ess(D, ids, counts, quad.sum())))
     return np.array(out)
 
 
@@ -128,11 +107,14 @@ def main():
     parser.add_argument("-output", type=str, required=True, help="Output file prefix.")
     parser.add_argument("-burnin", type=int, help="MCMC iterations to leave out. Default: -burnin of the run.")
     parser.add_argument("-tree_ess", nargs="+", default=["rf"], choices=["0", "rf", "rnni", "triplet"], help="Tree distances, or 0 for none. Default: rf.")
+    parser.add_argument("-num_cores", type=int, default=1, help="Number of cores for the tree ESS. Default: 1.")
     args = parser.parse_args()
     np.seterr(divide="ignore", invalid="ignore")
     distances = [] if "0" in args.tree_ess else args.tree_ess
     if not args.input.endswith("_summary.log"):
         sys.exit(f"-input {args.input}: give the _summary.log file of the run.")
+    if args.num_cores < 1:
+        sys.exit("-num_cores must be at least 1")
     prefix = args.input[:-len("_summary.log")]
 
     burnin = args.burnin
@@ -150,9 +132,9 @@ def main():
     if distances:
         import pyximport
         pyximport.install(language_level=3)
-        n, states, written, code = read_trees(f"{prefix}_summary_trees.bin")
-        states = states[states > burnin]
-        tree = np.array([tree_ess(w, states, n, code, distances) for w in written])
+        trees = Trees(f"{prefix}_summary_trees.bin")
+        states = trees.states[trees.states > burnin]
+        tree = np.array([tree_ess(*trees.draws(j, states), trees.n, distances, args.num_cores) for j in range(len(positions))])
 
     k = len(positions)
     per_position = np.array(column_ess[1:]).reshape(k, 4)

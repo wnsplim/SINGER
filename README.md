@@ -77,9 +77,11 @@ The optional flags include:
 |**-chrom**|optional|the chromosome name to read from the input file (default: the first chromosome in the file)|
 |**-chrom_n**|optional|the chromosome name to read from the `-mask_n` file (default: the `-chrom` chromosome)|
 |**-chrom_p**|optional|the chromosome name to read from the `-mask_p` file (default: the `-chrom` chromosome)|
-|**-resume**|optional|resume the interrupted run with the same `-output`. `-n` is the total number of posterior samples: the run continues from its last sample until `-n` samples exist. All other settings, including `-thin`, must match the original run.|
+|**-blocks**|optional|see [Running SINGER for a long chromosome](#running-singer-for-a-long-chromosome)|
+|**-convert_step**|optional|see [Converting to tskit](#converting-to-tskit)|
 |**-parallel_chains**|optional|the number of independent chains, default at 1, see [Running parallel chains](#running-parallel-chains)|
 |**-num_cores**|optional|the number of SINGER runs at the same time, default at 1|
+|**-resume**|optional|resume the interrupted run with the same `-output`. `-n` is the total number of posterior samples: the run continues from its last sample until `-n` samples exist. All other settings, including `-thin`, must match the original run.|
 
 The output files will be:
 
@@ -212,7 +214,7 @@ SINGER is an MCMC-based sampling algorithm. To examine the convergence of it, SI
 
 ```
 python compute_ess.py -input prefix_of_output_files_summary.log -output prefix_of_ess_file
-[-burnin burn_in_iterations] [-tree_ess rf rnni triplet]
+[-burnin burn_in_iterations] [-tree_ess rf rnni triplet] [-num_cores cores]
 ```
 
 |flag|details|
@@ -221,6 +223,7 @@ python compute_ess.py -input prefix_of_output_files_summary.log -output prefix_o
 |**-output**|prefix of the .tsv file to write|
 |**-burnin**|the rows of the summary log up to this MCMC iteration are left out, default at the `-burnin` of the run|
 |**-tree_ess**|the tree distances for the tree ESS, one or more of `rf` (Robinson-Foulds), `rnni` (ranked nearest neighbour interchange) and `triplet`, default at `rf`; giving `0` skips all tree ESS computation|
+|**-num_cores**|the number of cores for the tree ESS, default at 1|
 
 The script computes the ESS of every column of the summary log, and for the local tree at each position the minimum and median pseudo-ESS and the Fréchet correlation ESS of [Magee et al. (2024)](https://doi.org/10.1214/22-BA1339). It prints their quantiles over the positions and writes every value to `prefix_of_ess_file_ess.tsv`, one row per column of the summary log, then one row per tree ESS named `{measure}_{distance}_{position index}`. The tree ESS needs Cython and a C compiler, and the script compiles `tree_distances.pyx` on its first run.
 

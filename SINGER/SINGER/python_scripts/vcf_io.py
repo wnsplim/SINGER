@@ -11,13 +11,14 @@ def fail(message):
 
 def records(f, path, chrom):
     seen = False
+    prefix = None if chrom is None else chrom + "\t"
     try:
         for line in f:
             if not line.strip():
                 continue
-            if chrom is None or line.startswith("#"):
+            if prefix is None or line.startswith("#"):
                 yield line
-            elif line.startswith(chrom + "\t"):
+            elif line.startswith(prefix):
                 seen = True
                 yield line
             elif seen:
@@ -59,12 +60,11 @@ def sample_names(path):
     fail(f"no #CHROM line in {path}")
 
 
-def add_individuals_from_vcf(ts, vcf_file):
-    names = sample_names(vcf_file)
-    ploidy = ts.num_samples // len(names)
-    if ploidy not in (1, 2) or ploidy * len(names) != ts.num_samples:
-        fail(f"{ts.num_samples} sample nodes do not match the {len(names)} samples of {vcf_file} at ploidy 1 or 2")
-    tables = ts.dump_tables()
+def add_individuals(tables, names, vcf_file):
+    samples = int((tables.nodes.flags & 1).sum())
+    ploidy = samples // len(names)
+    if ploidy not in (1, 2) or ploidy * len(names) != samples:
+        fail(f"{samples} sample nodes do not match the {len(names)} samples of {vcf_file} at ploidy 1 or 2")
     node_individual = tables.nodes.individual.copy()
     node_metadata = [b""] * tables.nodes.num_rows
     for ind_id, name in enumerate(names):
@@ -75,4 +75,3 @@ def add_individuals_from_vcf(ts, vcf_file):
             node_metadata[nid] = f"{name}_{hap}".encode()
     tables.nodes.individual = node_individual
     tables.nodes.packset_metadata(node_metadata)
-    return tables.tree_sequence()

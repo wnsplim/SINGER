@@ -109,20 +109,25 @@ def add_mutations(tables, sample, offset, node_map):
     node is the root gives the site's ancestral base."""
     m, times, rescaled = sample['mutations'], sample['times'], sample['rescaled']
     bases = len(sample['model']) > 0
-    sites = {}
-    for pos, lower, upper, state, informed, t in m.tolist():
-        site = sites.setdefault(pos, ['0', []])
-        if upper < 0:
-            site[0] = BASES[state]
-            continue
-        if rescaled is not None:
-            t = rescaled[lower] + (t - times[lower]) / (times[upper] - times[lower]) * (rescaled[upper] - rescaled[lower])
-        site[1].append((lower, BASES[state] if bases else str(state), informed, t))
-    for pos in sorted(sites):
-        ancestral, rows = sites[pos]
-        site = tables.sites.add_row(position=pos + offset, ancestral_state=ancestral)
-        for lower, state, informed, t in rows:
-            tables.mutations.add_row(site=site, node=int(node_map(np.int64(lower))), derived_state=state, metadata={'informed': informed}, time=t)
+    positions, site = np.unique(m['pos'], return_inverse=True)
+    root = m['upper'] < 0
+    ancestral = np.full(len(positions), '0', dtype=object)
+    ancestral[site[root]] = np.array(list(BASES))[m['state'][root]]
+    rows = np.flatnonzero(~root)
+    rows = rows[np.argsort(m['pos'][rows], kind='stable')]
+    lower, upper, t = m['lower'][rows], m['upper'][rows], m['time'][rows]
+    if rescaled is not None:
+        t = rescaled[lower] + (t - times[lower]) / (times[upper] - times[lower]) * (rescaled[upper] - rescaled[lower])
+    state = m['state'][rows]
+    derived = np.array(list(BASES))[state] if bases else state.astype(str)
+    encoded = {i: MUTATION_SCHEMA.encode_row({'informed': int(i)}) for i in np.unique(m['informed'][rows])}
+    first = tables.sites.num_rows
+    tables.sites.append_columns(position=positions + offset, **dict(zip(('ancestral_state', 'ancestral_state_offset'), tskit.pack_strings(ancestral))))
+    derived_state, derived_state_offset = tskit.pack_strings(derived)
+    metadata, metadata_offset = tskit.pack_bytes([encoded[i] for i in m['informed'][rows]])
+    tables.mutations.append_columns(site=(first + site[rows]).astype(np.int32), node=node_map(lower.astype(np.int64)), time=t,
+                                    derived_state=derived_state, derived_state_offset=derived_state_offset,
+                                    metadata=metadata, metadata_offset=metadata_offset)
     return bases
 
 
@@ -138,13 +143,12 @@ def finish_mutations(tables, bases):
         tables.sites.packset_ancestral_state(ancestral.tolist())
 
 
-def read_long_ARG(sample_files, block_coordinates, sequence_length=0):
+def read_long_ARG(samples, block_coordinates, sequence_length=0):
     tables = tskit.TableCollection(sequence_length=sequence_length)
     tables.edges.metadata_schema = EDGE_SCHEMA
     tables.mutations.metadata_schema = MUTATION_SCHEMA
     bases = False
-    for path, offset in zip(sample_files, block_coordinates):
-        s = read_sample(path)
+    for s, offset in zip(samples, block_coordinates):
         n = s['samples']
         times = s['times'] if s['rescaled'] is None else s['rescaled']
         if tables.nodes.num_rows == 0:
@@ -158,7 +162,7 @@ def read_long_ARG(sample_files, block_coordinates, sequence_length=0):
         e = np.array(ended)
         e = e[e[:, 2] >= 0]
         e = e[np.lexsort((e[:, 0], e[:, 3]))]
-        metadata, metadata_offset = tskit.pack_bytes([EDGE_SCHEMA.validate_and_encode_row({'expected_mutations': x, 'informed_bases': y})
+        metadata, metadata_offset = tskit.pack_bytes([EDGE_SCHEMA.encode_row({'expected_mutations': x, 'informed_bases': y})
                                                       for x, y in s['counts'].tolist()])
         tables.edges.append_columns(left=e[:, 0] + offset, right=e[:, 1] + offset, parent=node_map(e[:, 2].astype(np.int64)),
                                     child=node_map(e[:, 3].astype(np.int64)), metadata=metadata, metadata_offset=metadata_offset)

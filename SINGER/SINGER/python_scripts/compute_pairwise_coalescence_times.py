@@ -2,23 +2,13 @@ import tskit
 import numpy as np
 import argparse
 
-def compute_pairwise_coalescence_time(ts, leaf_index, query_index, s):
-    windows = np.arange(0, ts.sequence_length, s)
-    windows = np.append(windows, ts.sequence_length)
-    return ts.diversity(sample_sets=[leaf_index, query_index], windows=windows, mode='branch')/2 + (ts.node(leaf_index).time + ts.node(query_index).time)/2
-
 def compute_all_pairwise_coalescence_times(ts, leaf_index, s):
-    windows = np.arange(0, ts.sequence_length, s)
-    n = len(windows)
-    m = ts.num_samples - 1
-    all_coalescence_times = np.zeros((n, m))
-    index = 0
-    for i in range(0, ts.num_samples):
-        if i != leaf_index:
-            print(i)
-            all_coalescence_times[:, index] = compute_pairwise_coalescence_time(ts, leaf_index, i, s)
-            index += 1
-    return all_coalescence_times
+    windows = np.append(np.arange(0, ts.sequence_length, s), ts.sequence_length)
+    others = np.array([i for i in range(ts.num_samples) if i != leaf_index])
+    branch = ts.divergence(sample_sets=[[leaf_index]] + [[i] for i in others], indexes=[(0, k) for k in range(1, len(others) + 1)],
+                           windows=windows, mode='branch')
+    time = ts.tables.nodes.time
+    return branch/2 + (time[leaf_index] + time[others])/2
 
 def main():
     parser = argparse.ArgumentParser(description="Calculate pairwise coalescence times for a given leaf node.")
