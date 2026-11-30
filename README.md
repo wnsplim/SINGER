@@ -78,6 +78,8 @@ The optional flags include:
 |**-chrom_n**|optional|the chromosome name to read from the `-mask_n` file (default: the `-chrom` chromosome)|
 |**-chrom_p**|optional|the chromosome name to read from the `-mask_p` file (default: the `-chrom` chromosome)|
 |**-resume**|optional|resume the interrupted run with the same `-output`. `-n` is the total number of posterior samples: the run continues from its last sample until `-n` samples exist. All other settings, including `-thin`, must match the original run.|
+|**-parallel_chains**|optional|the number of independent chains, default at 1, see [Running parallel chains](#running-parallel-chains)|
+|**-num_cores**|optional|the number of SINGER runs at the same time, default at 1|
 
 The output files will be:
 
@@ -145,7 +147,6 @@ Each line of the block file is one block: its left and its right position, in th
 |flag|details|
 |-------------------|---|
 |**-blocks**|block length in Mb: `singer_master` cuts the region from `-start` to `-end` into blocks of this length; or a file of blocks, one `left right` line for each block|
-|**-num_cores**|the number of blocks that run at the same time, default at 1|
 
 Block `b` (counted from 0, in the order of the blocks) writes the output files of a SINGER run with the prefix `prefix_of_output_file_block{b}`, and its console output to `prefix_of_output_file_block{b}.out`. It runs with the seed `-seed` + `b`. In a file name such as `prefix_of_output_file_block{b}_{i}.bin`, `b` is the block index and `i` is the sample index; the converted `prefix_of_output_file_{i}.trees` is sample `i` of the whole region. A block that holds no VCF record is skipped. Without `-Ne`, `singer_master` estimates Ne one time from the diversity of all the blocks that run, with the masks applied, and gives this value to every block. All the other flags apply to every block.
 
@@ -159,6 +160,17 @@ The file `prefix_of_output_file.blocks` lists the region and the blocks that ran
 4	20000000.0	25000000.0
 ......
 ```
+
+### Running parallel chains
+
+`-parallel_chains` runs independent MCMC chains on the same input, each from its own random initial ARG.
+
+```
+path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file
+-start 0 -end 1e6 -parallel_chains 4 -num_cores 4
+```
+
+Chain `c` (counted from 0) writes its output files with the prefix `prefix_of_output_file_{c}`. With `-blocks`, block `b` of chain `c` has the prefix `prefix_of_output_file_{c}_block{b}`.
 
 ### Converting to tskit
 

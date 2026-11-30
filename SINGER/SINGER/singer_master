@@ -347,31 +347,39 @@ def run_blocks(jobs, num_cores):
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, stop)
-    todo = list(jobs)
+    todo = {}
+    for chain, output, cmd, log in jobs:
+        todo.setdefault(chain, []).append((output, cmd, log))
+    active = {c: 0 for c in todo}
+    started = {c: 0 for c in todo}
     running = {}
     done = set()
     try:
-        while todo or running:
-            while todo and len(running) < num_cores:
-                output, cmd, log = todo.pop(0)
+        while any(todo.values()) or running:
+            while len(running) < num_cores and any(todo.values()):
+                chain = min((c for c in todo if todo[c]), key=lambda c: (active[c], started[c], c))
+                output, cmd, log = todo[chain].pop(0)
                 print(cmd, flush=True)
                 out = open(log, "w") if log else None
                 p = subprocess.Popen(cmd.split(), stdout=out, stderr=subprocess.STDOUT if log else None, start_new_session=True, preexec_fn=die_with_parent if prctl else None)
                 if out:
                     out.close()
-                running[p.pid] = (output, p)
+                running[p.pid] = (chain, output, p)
+                active[chain] += 1
+                started[chain] += 1
             pid, status = os.wait()
-            output, p = running.pop(pid)
+            chain, output, p = running.pop(pid)
+            active[chain] -= 1
             p.returncode = os.waitstatus_to_exitcode(status)
             if p.returncode != 0:
                 print(f"{output} exited with code {p.returncode}", file=sys.stderr)
                 sys.exit(p.returncode)
             done.add(output)
     except SystemExit:
-        print(f"Error: not completed: {', '.join(o for o, _, _ in jobs if o not in done)}.", file=sys.stderr)
+        print(f"Error: not completed: {', '.join(o for _, o, _, _ in jobs if o not in done)}.", file=sys.stderr)
         raise
     finally:
-        terminate(running)
+        terminate({pid: (output, p) for pid, (_, output, p) in running.items()})
 
 def main():
     parser = argparse.ArgumentParser(description='Sample and infer ARG from genetic variation data')
@@ -410,7 +418,8 @@ def main():
     parser.add_argument('-scaling_rep', type=int, help='ARG rescaling rounds. Default: 1.')
     parser.add_argument('-scaling_bin', type=int, help='Time bins for rescaling. Default: 100.')
     parser.add_argument('-blocks', type=str, help='Block length in Mb, or a file of blocks with one "left right" per line.')
-    parser.add_argument('-num_cores', type=int, default=1, help='Number of blocks run at once. Default: 1.')
+    parser.add_argument('-num_cores', type=int, default=1, help='Number of runs at once, shared equally among the chains. Default: 1.')
+    parser.add_argument('-parallel_chains', type=int, default=1, help='Number of independent chains, each with its own seed and initial ARG. Default: 1.')
     parser.add_argument('-convert_step', type=int, default=0, help='Convert every k-th sample to .trees at the end. Default: 0.')
 
     if len(sys.argv) == 1:
@@ -495,12 +504,16 @@ def main():
         parser.error("-blocks must be above 0")
     if args.num_cores < 1:
         parser.error("-num_cores must be at least 1")
+    if args.parallel_chains < 1:
+        parser.error("-parallel_chains must be at least 1")
     if args.convert_step < 0:
         parser.error("-convert_step must be 0 or above")
 
+    chains = args.parallel_chains
+    prefixes = [args.output] if chains == 1 else [f"{args.output}_{c}" for c in range(chains)]
     if args.blocks is None:
         blocks = [(args.start, args.end)]
-        outputs = [(args.output, args.seed, None)]
+        outputs = [(c, prefix, args.seed + c, None if chains == 1 else f"{prefix}.out") for c, prefix in enumerate(prefixes)]
     else:
         if is_number(args.blocks):
             length = float(args.blocks) * 1e6
@@ -513,12 +526,13 @@ def main():
         index = [i for i in range(len(blocks)) if found[i]]
         if not index:
             sys.exit("Error: no block holds a VCF record.")
+        outputs = [(c, f"{prefix}_block{i}", args.seed + c * len(blocks) + i, f"{prefix}_block{i}.out") for c, prefix in enumerate(prefixes) for i in index]
         blocks = [blocks[i] for i in index]
-        outputs = [(f"{args.output}_block{i}", args.seed + i, f"{args.output}_block{i}.out") for i in index]
-        with open(f"{args.output}.blocks", "w") as f:
-            f.write(f"{args.start}\t{args.end}\n")
-            for i, (left, right) in zip(index, blocks):
-                f.write(f"{i}\t{left}\t{right}\n")
+        for prefix in prefixes:
+            with open(f"{prefix}.blocks", "w") as f:
+                f.write(f"{args.start}\t{args.end}\n")
+                for i, (left, right) in zip(index, blocks):
+                    f.write(f"{i}\t{left}\t{right}\n")
 
     m = float(args.m) if is_number(args.m) else compute_average_rate(args.m, blocks)
     if m == 0:
@@ -526,11 +540,12 @@ def main():
     if args.Ne < 0:
         args.Ne = compute_Ne(args.input, blocks, m, args.ploidy, args.model, ages, args.g, args.mask_n, args.mask_p, args.chrom, args.chrom_n, args.chrom_p)
     scaling = (f" -burnin {args.burnin}" if args.burnin is not None else "") + (f" -thin_log {args.thin_log}" if args.thin_log is not None else "") + (f" -thin_log_pos {args.thin_log_pos}" if args.thin_log_pos is not None else "") +(f" -scaling_rep {args.scaling_rep}" if args.scaling_rep is not None else "") + (f" -scaling_bin {args.scaling_bin}" if args.scaling_bin is not None else "")
-    run_blocks([(output, singer_command(args.Ne, args.m, args.r, left, right, args.input, output, args.n, args.thin, polar, args.ploidy, seed, tips, args.resume, scaling), log)
-                for (left, right), (output, seed, log) in zip(blocks, outputs)], args.num_cores)
+    run_blocks([(chain, output, singer_command(args.Ne, args.m, args.r, left, right, args.input, output, args.n, args.thin, polar, args.ploidy, seed, tips, args.resume, scaling), log)
+                for (left, right), (chain, output, seed, log) in zip(blocks * chains, outputs)], args.num_cores)
     if args.convert_step:
         import convert_to_tskit
-        convert_to_tskit.write_trees(args.output, args.output, 0, args.n, args.convert_step, None if alignment else args.input)
+        for prefix in prefixes:
+            convert_to_tskit.write_trees(prefix, prefix, 0, args.n, args.convert_step, None if alignment else args.input)
 
 
 if __name__ == "__main__":
