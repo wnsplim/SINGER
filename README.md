@@ -123,7 +123,7 @@ tsk_2    8000
 
 ### Running SINGER for a long chromosome
 
-Often people would like to run the ARG inference method for the entire chromosome (or even the entire genome). For this, `singer_master` cuts the region into blocks, runs SINGER on each block, and runs several blocks at the same time in parallel. Give the block length in Mb with `-blocks`:
+Often people would like to run the ARG inference method for the entire chromosome (or even the entire genome). For this, `singer_master` cuts the region into blocks, runs SINGER on each block, and runs several blocks at the same time in parallel. Give the block length in Mb with `-blocks`. A last block shorter than 30% of this length will be merged with the nearest block:
 
 ```
 path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file
@@ -145,10 +145,6 @@ Each line of the block file is one block: its left and its right position, in th
 12000000 18000000
 22000000 28000000
 ```
-
-|flag|details|
-|-------------------|---|
-|**-blocks**|block length in Mb: `singer_master` cuts the region from `-start` to `-end` into blocks of this length; or a file of blocks, one `left right` line for each block|
 
 Block `b` (counted from 0, in the order of the blocks) writes the output files of a SINGER run with the prefix `prefix_of_output_file_block{b}`, and its console output to `prefix_of_output_file_block{b}.out`. It runs with the seed `-seed` + `b`. In a file name such as `prefix_of_output_file_block{b}_{i}.bin`, `b` is the block index and `i` is the sample index; the converted `prefix_of_output_file_{i}.trees` is sample `i` of the whole region. A block that holds no VCF record is skipped. Without `-Ne`, `singer_master` estimates Ne one time from the diversity of all the blocks that run, with the masks applied, and gives this value to every block. All the other flags apply to every block.
 
