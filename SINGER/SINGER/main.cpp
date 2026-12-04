@@ -26,6 +26,7 @@ static bool parse_rate(const string &value, double &rate) {
 int main(int argc, const char * argv[]) {
     bool resume = false;
     bool no_data = false;
+    bool log_moves = false;
     string tip_ages_file = "";
     string mask_file = "";
     string mask_p_file = "";
@@ -123,6 +124,9 @@ int main(int argc, const char * argv[]) {
                 exit(1);
             }
             no_data = true;
+        }
+        else if (arg == "-log_moves") {
+            log_moves = true;
         }
         else if (arg == "-tip_ages") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
@@ -621,6 +625,7 @@ int main(int argc, const char * argv[]) {
         sampler.read_tip_ages(tip_ages_file, g);
     }
     sampler.augment = augment;
+    sampler.log_moves = log_moves;
     sampler.random_seed = seed;
     sampler.seed_given = seed_given;
     sampler.start = start_pos;

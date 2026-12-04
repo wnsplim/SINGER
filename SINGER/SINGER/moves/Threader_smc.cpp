@@ -140,6 +140,8 @@ void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double>
     set_check_points(a);
     Node *query = a.removed_branches.begin()->second.lower_node;
     query_leaf = query;
+    log_cut = -INFINITY;
+    log_rest = -INFINITY;
     double ar = 0;
     if (!joins_deleted_node(a, a.removed_branches)) {
         run_BSP(a);
@@ -1303,5 +1305,7 @@ double Threader_smc::exact_acceptance_ratio(ARG &a) {
     }
     double h_old = tsp.eval_joining_nodes(a.joining_branches, a.removed_branches, start_index, a.coordinates);
     check_drawn_density(q_new, h_new);
-    return exp(log_pi_ratio(a) + (q_old - q_new) + (h_old - h_new) + log(jac));
+    log_rest = log_pi_ratio(a) + (q_old - q_new) + (h_old - h_new);
+    log_cut = log(jac);
+    return exp(log_rest + log_cut);
 }

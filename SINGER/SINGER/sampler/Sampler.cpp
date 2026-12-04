@@ -521,6 +521,15 @@ void Sampler::run_moves(Threader_smc &threader, int num_moves) {
         threader.exact_internal_rethread(arg, arg.sample_uniform_cut());
         arg.clear_remove_info();
         moves_done += 1;
+        if (log_moves) {
+            if (!moves_file.is_open()) {
+                moves_file.open(output_prefix + "_moves.bin", ios::binary | ios::app);
+            }
+            char accepted = threader.accepted;
+            moves_file.write(reinterpret_cast<const char *>(&threader.log_cut), sizeof(double));
+            moves_file.write(reinterpret_cast<const char *>(&threader.log_rest), sizeof(double));
+            moves_file.write(&accepted, 1);
+        }
         if (thin_log > 0) {
             if (threader.accepted) {
                 for (auto j = lower_bound(log_positions.begin(), log_positions.end(), arg.start); j != log_positions.end() and *j <= arg.end; j++) {

@@ -54,6 +54,8 @@ public:
     int emit_trees = 0;
     bool sparse = false;
     bool accepted = false;
+    double log_cut = 0;
+    double log_rest = 0;
     Node *query_leaf = nullptr;
     Node *removed_upper = nullptr;
     Node *joined_upper = nullptr;

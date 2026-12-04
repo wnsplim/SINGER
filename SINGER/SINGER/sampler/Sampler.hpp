@@ -62,6 +62,8 @@ public:
     int code_width = 2;
     ofstream summary_file;
     ofstream trees_file;
+    bool log_moves = false;
+    ofstream moves_file;
     set<Node_ptr, compare_node> sample_nodes = {};
     vector<Node_ptr> ordered_sample_nodes = {};
     Data_reader data;
