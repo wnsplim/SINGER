@@ -45,7 +45,7 @@ int main(int argc, const char * argv[]) {
     string r_value = "", m_value = "";
     double penalty = 1;
     double polar = 0.5;
-    string model_name = "CFN";
+    string model_name = "binary";
     int gamma_k = 1;
     bool augment = false;
     bool pruning = false;
@@ -378,12 +378,12 @@ int main(int argc, const char * argv[]) {
         }
         else if (arg == "-model") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
-                cerr << "Error: -model flag expects CFN, JC, K80, F81, HKY or GTR. " << endl;
+                cerr << "Error: -model flag expects binary, JC, K80, F81, HKY or GTR. " << endl;
                 exit(1);
             }
             model_name = args[++i];
-            if (model_name != "CFN" and model_name != "JC" and model_name != "K80" and model_name != "F81" and model_name != "HKY" and model_name != "GTR") {
-                cerr << "Error: -model flag expects CFN, JC, K80, F81, HKY or GTR. " << endl;
+            if (model_name != "binary" and model_name != "JC" and model_name != "K80" and model_name != "F81" and model_name != "HKY" and model_name != "GTR") {
+                cerr << "Error: -model flag expects binary, JC, K80, F81, HKY or GTR. " << endl;
                 exit(1);
             }
         }
@@ -525,7 +525,7 @@ int main(int argc, const char * argv[]) {
         thin_log = max(1, (int) round(spacing/100.0));
     }
     if (scaling_rep < 0) {
-        scaling_rep = model_name == "CFN" ? 1 : 0;
+        scaling_rep = model_name == "binary" ? 1 : 0;
     }
     Sampler sampler;
     sampler.thin_log = thin_log;
@@ -544,7 +544,7 @@ int main(int argc, const char * argv[]) {
     };
     auto given_flag = [&](const string &flag) { return find(args.begin(), args.end(), flag) != args.end(); };
     bool alignment = sampler.data.is_alignment();
-    bool four_state = model_name != "CFN";
+    bool four_state = model_name != "binary";
     if (alignment) {
         if (!four_state) {
             refuse("an alignment input needs -model JC, K80, F81, HKY or GTR. ");
@@ -559,7 +559,7 @@ int main(int argc, const char * argv[]) {
             }
         }
     } else if (model_name == "F81" or model_name == "HKY" or model_name == "GTR") {
-        refuse("a VCF has no bases at its invariant sites, which F81, HKY and GTR need for the base frequencies; a VCF input takes -model CFN, JC or K80. ");
+        refuse("a VCF has no bases at its invariant sites, which F81, HKY and GTR need for the base frequencies; a VCF input takes -model binary, JC or K80. ");
     }
     if (ploidy == 1 and (genotype_lik or phase)) {
         refuse("-genotype_lik and -phase need -ploidy 2. ");
@@ -567,7 +567,7 @@ int main(int argc, const char * argv[]) {
     if (four_state) {
         for (string flag : {"-polar", "-penalty"}) {
             if (given_flag(flag)) {
-                refuse(flag + " applies to the CFN model only. ");
+                refuse(flag + " applies to the binary model only. ");
             }
         }
         if (augment and pruning) {

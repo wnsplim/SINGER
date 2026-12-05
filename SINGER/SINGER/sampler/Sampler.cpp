@@ -57,9 +57,9 @@ void Sampler::load_data(double start_pos, double end_pos) {
 }
 
 void Sampler::set_model() {
-    model.set(model_name, model_name == "CFN" ? vector<double>{} : data.base_frequencies(), {}, 1.0);
+    model.set(model_name, model_name == "binary" ? vector<double>{} : data.base_frequencies(), {}, 1.0);
     model.set_gamma(gamma_k, 1.0);
-    model.branch_product = model_name == "CFN";
+    model.branch_product = model_name == "binary";
 }
 
 static double log_dirichlet(const vector<double> &x, const vector<double> &a) {

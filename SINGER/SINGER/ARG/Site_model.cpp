@@ -14,10 +14,10 @@ void Site_model::set(const string &model, const vector<double> &frequencies, con
     stamp = ++stamps;
     name = model;
     kappa = kappa_in;
-    states = model == "CFN" ? 2 : 4;
+    states = model == "binary" ? 2 : 4;
     int S = states, pairs = S*(S - 1)/2;
     exchangeabilities = exchangeabilities_in.empty() ? vector<double>(pairs, 1.0) : exchangeabilities_in;
-    if (model == "CFN" or model == "JC" or model == "K80") {
+    if (model == "binary" or model == "JC" or model == "K80") {
         pi.assign(S, 1.0/S);
     } else {
         pi = frequencies;

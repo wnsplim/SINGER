@@ -48,7 +48,7 @@ public:
     int scaling_rep = 5;
     int scaling_bin = 100;
     Site_model model;
-    string model_name = "CFN";
+    string model_name = "binary";
     int gamma_k = 1;
     int sample_index = 0;
     int thin_log = 0;

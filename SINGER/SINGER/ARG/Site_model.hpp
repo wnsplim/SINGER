@@ -18,7 +18,7 @@ class Site_model {
 public:
 
     int states = 2;
-    string name = "CFN";
+    string name = "binary";
     bool branch_product = true;
     vector<double> pi = {0.5, 0.5};
     vector<double> rates = {1.0};

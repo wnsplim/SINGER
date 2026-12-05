@@ -1003,7 +1003,15 @@ void Threader_smc::run_BSP(ARG &a) {
             }
         }
         bool plain = mergeable and !record and a.coordinates[i] != start and (mut_set.empty() or no_data);
-        if (plain and open_run and !query_change and !splits[i - start_index]) {
+        bool run_break = query_change and query_it->second.lower_node != query_node;
+        if (plain and open_run and !run_break and !splits[i - start_index]) {
+            if (query_change) {
+                if (sparse) {
+                    removed_upper = query_it->second.upper_node;
+                    joined_upper = a.joining_branches.at(query_it->first).upper_node;
+                }
+                query_it++;
+            }
             run_rho += a.rhos[i - 1];
             run_width += called_width(query_node, a, i);
             run_theta += a.thetas[i];
