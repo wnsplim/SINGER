@@ -17,15 +17,15 @@ void Site_model::set(const string &model, const vector<double> &frequencies, con
     states = model == "binary" ? 2 : 4;
     int S = states, pairs = S*(S - 1)/2;
     exchangeabilities = exchangeabilities_in.empty() ? vector<double>(pairs, 1.0) : exchangeabilities_in;
-    if (model == "binary" or model == "JC" or model == "K80") {
+    if (model == "binary" or model == "JC" or model == "K3ST") {
         pi.assign(S, 1.0/S);
     } else {
         pi = frequencies;
     }
     vector<double> s(pairs, 1.0);
-    if (model == "K80" or model == "HKY") {
+    if (model == "HKY") {
         s[1] = s[4] = kappa;
-    } else if (model == "GTR") {
+    } else if (model == "GTR" or model == "K3ST") {
         s = exchangeabilities;
     }
     rate_matrix.assign(S*S, 0.0);
@@ -42,6 +42,22 @@ void Site_model::set(const string &model, const vector<double> &frequencies, con
     }
     for (double &q : rate_matrix) {
         q /= total;
+    }
+    closed_form = model == "JC" ? 1 : model == "K3ST" ? 2 : model == "F81" ? 3 : model == "HKY" ? 4 : 0;
+    if (closed_form == 1) {
+        closed_rate[0] = -4*rate_matrix[1];
+    } else if (closed_form == 2) {
+        double q1 = rate_matrix[1], q2 = rate_matrix[2], q3 = rate_matrix[3];
+        closed_rate[0] = -2*(q1 + q3);
+        closed_rate[1] = -2*(q2 + q3);
+        closed_rate[2] = -2*(q1 + q2);
+    } else if (closed_form == 3) {
+        closed_rate[0] = -rate_matrix[1]/pi[1];
+    } else if (closed_form == 4) {
+        double mu = rate_matrix[1]/pi[1], k = rate_matrix[2]/(mu*pi[2]), pr = pi[0] + pi[2], py = pi[1] + pi[3];
+        closed_rate[0] = -mu;
+        closed_rate[1] = -mu*(pr*k + py);
+        closed_rate[2] = -mu*(py*k + pr);
     }
     decompose();
     find_h_max();
@@ -104,6 +120,16 @@ void Site_model::find_h_max() {
 }
 
 double Site_model::transition_dot(double x, int i, const double *w) const {
+    if (closed_form > 0) {
+        double E[3], total = 0;
+        closed_terms(x, E);
+        for (int j = 0; j < states; j++) {
+            if (w[j] != 0) {
+                total += w[j]*max(closed_value(E, i, j), 0.0);
+            }
+        }
+        return total;
+    }
     int G = (int) distinct.size();
     double e[max_states];
     for (int g = 0; g < G; g++) {
@@ -493,7 +519,40 @@ void Site_model::decompose() {
     }
 }
 
+void Site_model::closed_terms(double x, double *E) const {
+    E[0] = exp(closed_rate[0]*x);
+    if (closed_form == 2 or closed_form == 4) {
+        E[1] = exp(closed_rate[1]*x);
+        E[2] = exp(closed_rate[2]*x);
+    }
+}
+
+double Site_model::closed_value(const double *E, int i, int j) const {
+    if (closed_form == 1) {
+        return i == j ? 0.25 + 0.75*E[0] : 0.25 - 0.25*E[0];
+    }
+    if (closed_form == 2) {
+        int h = i ^ j;
+        double s1 = h & 1 ? -1.0 : 1.0, s2 = h & 2 ? -1.0 : 1.0;
+        return 0.25*(1 + s1*E[0] + s2*E[1] + s1*s2*E[2]);
+    }
+    if (closed_form == 3) {
+        return pi[j]*(1 - E[0]) + (i == j ? E[0] : 0.0);
+    }
+    if ((i ^ j) & 1) {
+        return pi[j]*(1 - E[0]);
+    }
+    double P = j % 2 == 0 ? pi[0] + pi[2] : pi[1] + pi[3], Ec = j % 2 == 0 ? E[1] : E[2];
+    double v = pi[j] + pi[j]*(1/P - 1)*E[0];
+    return i == j ? v + (P - pi[j])/P*Ec : v - pi[j]/P*Ec;
+}
+
 double Site_model::transition_entry(double x, int i, int j) const {
+    if (closed_form > 0) {
+        double E[3];
+        closed_terms(x, E);
+        return max(closed_value(E, i, j), 0.0);
+    }
     int G = (int) distinct.size();
     const double *c = cijg.data() + states*G*i + G*j;
     double v = 0;
@@ -505,6 +564,28 @@ double Site_model::transition_entry(double x, int i, int j) const {
 
 void Site_model::transition_eigen(double x, double *T) const {
     int n = states, G = (int) distinct.size();
+    if (closed_form > 0) {
+        double E[3];
+        closed_terms(x, E);
+        if (closed_form <= 2) {
+            double f[max_states];
+            for (int j = 0; j < n; j++) {
+                f[j] = max(closed_value(E, 0, j), 0.0);
+            }
+            for (int i = 0; i < n; i++) {
+                for (int j = 0; j < n; j++) {
+                    T[n*i + j] = f[i ^ j];
+                }
+            }
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                T[n*i + j] = max(closed_value(E, i, j), 0.0);
+            }
+        }
+        return;
+    }
     double e[max_states];
     for (int g = 0; g < G; g++) {
         e[g] = exp(distinct[g]*x);

@@ -91,11 +91,18 @@ static double pattern_value(const Site_model &m, const Site_messages &s, int k, 
 static double pattern_mixture(const Site_model &m, const Site_messages &s, int k, const Edge_matrices &e) {
     const int S = m.states;
     double v = 0, w = 0;
+    bool sym = m.base_symmetric();
     if (s.kind[k] == E1) {
         for (int b = 0; b < S; b++) {
-            v += s.fixed[S*k + b]*split_value(m, s, e, b);
+            w += s.fixed[S*k + b];
+            if (!sym) {
+                v += s.fixed[S*k + b]*split_value(m, s, e, b);
+            }
         }
-        return v;
+        return sym ? w*split_value(m, s, e, 0) : v;
+    }
+    if (sym) {
+        return pattern_value(m, s, k, e, 0);
     }
     for (int b = 0; b < S; b++) {
         v += s.weight[b]*pattern_value(m, s, k, e, b);
@@ -233,6 +240,14 @@ static double history_emit(const Emission &h, int k, double emit, const Edge_mat
             emit *= pow(pattern_mixture(m, *p, k, e), n[S]);
             continue;
         }
+        if (m.base_symmetric()) {
+            double w = 0;
+            for (int b = 0; b < S; b++) {
+                w += n[b];
+            }
+            emit *= pow(pattern_value(m, *p, k, e, 0), w);
+            continue;
+        }
         for (int b = 0; b < S; b++) {
             if (n[b] > 0) {
                 emit *= pow(pattern_value(m, *p, k, e, b), n[b]);
@@ -275,8 +290,9 @@ void Emission::null_logs_base(Branch &branch, const Edge_matrices *cached, doubl
     int S = model->states, k = branch.lower_node->flat_index;
     if (augment) {
         const Site_messages &m = *main_pattern;
+        bool sym = model->base_symmetric();
         for (int b = 0; b < S; b++) {
-            out[b] = m.silent or unknown ? 0.0 : -log(pattern_value(*model, m, k, cached[0], b));
+            out[b] = m.silent or unknown ? 0.0 : sym and b > 0 ? out[0] : -log(pattern_value(*model, m, k, cached[0], b));
         }
         out[S] = unknown and !m.silent ? -log(pattern_mixture(*model, m, k, cached[0])) : 0.0;
         return;

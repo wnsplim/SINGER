@@ -102,6 +102,10 @@ public:
 
     void set_emission_groups(ARG &a, Emission &e, bool &stale, int bin, Node *query_node, const Tree *tree);
 
+    const vector<Pattern_group> &groups_of(ARG &a, int bin);
+
+    const Site_messages *stored_pattern(ARG &a, double tree_x, Node *query_node, double unit, const vector<char> &forced, int base);
+
     void run_BSP(ARG &a);
 
     void run_TSP(ARG &a);
@@ -129,9 +133,8 @@ public:
 
     vector<int> ratio_below = {};
 
-    vector<Pattern_group> ratio_groups = {};
-
-    vector<Pattern_group> emit_groups = {};
+    vector<vector<Pattern_group>> bin_groups = {};
+    vector<char> bin_grouped = {};
 
     Flat_tree ratio_flat;
     Tree_order ratio_order;
@@ -139,19 +142,20 @@ public:
     vector<vector<Msg>> ratio_pattern = {};
     Peel ratio_peel;
     vector<Msg> ratio_cell = {};
-    vector<Site_messages> group_pool = {};
     vector<char> group_missing = {};
-    Site_messages base_pool[max_states];
     int base_tree = -1;
     Node *base_query = nullptr;
     double base_unit = -1;
-    map<tuple<double, Node *, double>, int> group_slot = {};
-    deque<array<Site_messages, max_states>> group_store = {};
-    int group_used = 0;
-    array<Site_messages, max_states> *base_set = nullptr;
-    map<tuple<double, Node *, double, vector<char>, int>, int> pattern_slot = {};
+    const Site_messages *base_set[max_states] = {};
+    map<tuple<double, Node *, double>, vector<int>> pattern_slot = {};
+    vector<int> *tree_slots = nullptr;
+    double slots_x = 0, slots_unit = 0;
+    Node *slots_query = nullptr;
     deque<Site_messages> pattern_store = {};
+    vector<vector<char>> pattern_forced = {};
+    vector<int> pattern_base = {};
     int pattern_used = 0;
+    int forced_n = 0;
 
 };
 

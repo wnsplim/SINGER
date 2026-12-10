@@ -388,9 +388,9 @@ def main():
     parser.add_argument('-m', type=str, required=True, help='Mutation rate or rate map file.')
     parser.add_argument('-r', type=str, help='Recombination rate or rate map file. Default: -m.')
     parser.add_argument('-input', type=str, help='Input file: .vcf, .vcf.gz, .bcf, or an alignment (FASTA, PHYLIP, NEXUS).')
-    parser.add_argument('-model', type=str, default='CFN', choices=['CFN', 'JC', 'K80', 'F81', 'HKY', 'GTR'], help='Substitution model. A VCF takes CFN, JC or K80; an alignment takes JC, K80, F81, HKY or GTR. Default: CFN.')
-    parser.add_argument('-gamma', type=int, help='Gamma rate categories under JC, K80, F81, HKY or GTR. -augment takes 0 (continuous) or 1; -pruning takes 1 or more. Default: 1.')
-    parser.add_argument('-augment', action='store_true', help='Sample the mutation history of every site with the ARG. Default under JC, K80, F81, HKY or GTR.')
+    parser.add_argument('-model', type=str, default='CFN', choices=['CFN', 'JC', 'K3ST', 'F81', 'HKY', 'GTR'], help='Substitution model. A VCF takes CFN, JC or K3ST; an alignment takes JC, K3ST, F81, HKY or GTR. Default: CFN.')
+    parser.add_argument('-gamma', type=int, help='Gamma rate categories under JC, K3ST, F81, HKY or GTR. -augment takes 0 (continuous) or 1; -pruning takes 1 or more. Default: 1.')
+    parser.add_argument('-augment', action='store_true', help='Sample the mutation history of every site with the ARG. Default under JC, K3ST, F81, HKY or GTR.')
     parser.add_argument('-pruning', action='store_true', help='Felsenstein pruning in place of -augment. Default for CFN.')
     parser.add_argument('-output', type=str, required=True, help='Output file prefix.')
     parser.add_argument('-start', type=float, required=True, help='Start position.')
@@ -439,7 +439,7 @@ def main():
     four_state = args.model != 'CFN'
     if alignment:
         if not four_state:
-            parser.error("an alignment input needs -model JC, K80, F81, HKY or GTR")
+            parser.error("an alignment input needs -model JC, K3ST, F81, HKY or GTR")
         if args.ploidy == 2:
             parser.error("each sequence of an alignment is one haplotype, so -ploidy 2 applies to VCF input only")
         for flag in ('mask_n', 'mask_p', 'chrom', 'chrom_n', 'chrom_p', 'genotype_calls'):
@@ -449,7 +449,7 @@ def main():
             if getattr(args, flag):
                 parser.error(f"-{flag} applies to VCF input only")
     elif args.model in ('F81', 'HKY', 'GTR'):
-        parser.error("a VCF input takes -model CFN, JC or K80 (F81, HKY and GTR have base frequencies as a parameter)")
+        parser.error("a VCF input takes -model CFN, JC or K3ST (F81, HKY and GTR have base frequencies as a parameter)")
     if four_state:
         for flag in ('polar', 'penalty'):
             if getattr(args, flag) is not None:
@@ -464,9 +464,9 @@ def main():
             parser.error("-pruning takes -gamma 1 or more")
     else:
         if args.augment:
-            parser.error("-augment applies to JC, K80, F81, HKY and GTR")
+            parser.error("-augment applies to JC, K3ST, F81, HKY and GTR")
         if args.gamma is not None:
-            parser.error("-gamma applies to JC, K80, F81, HKY and GTR")
+            parser.error("-gamma applies to JC, K3ST, F81, HKY and GTR")
     if args.ploidy is None:
         args.ploidy = 1 if alignment else 2
     if args.ploidy == 1 and (args.genotype_lik or args.phase):

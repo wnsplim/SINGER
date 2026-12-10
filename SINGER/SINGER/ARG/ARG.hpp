@@ -425,7 +425,9 @@ public:
 
     void journal_rate(double pos, double v, bool keep);
 
-    void pattern_groups(int bin, vector<Pattern_group> &out);
+    int forced_size() const;
+
+    void pattern_groups(int bin, int n, vector<Pattern_group> &out);
 
     void history_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Node *query, Site_messages &s, const Msg *weights = nullptr);
 
@@ -446,6 +448,7 @@ public:
     vector<char> exception_journaled = {};
     vector<int> history_below = {};
     vector<char> history_main = {};
+    vector<char> history_forced = {};
     vector<Pattern_group> history_groups = {};
 
     vector<Mutation_row> &journal_rows(double pos);

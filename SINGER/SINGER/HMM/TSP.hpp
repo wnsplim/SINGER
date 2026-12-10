@@ -146,6 +146,7 @@ public:
     vector<double> norms = {}, alt_norms = {};
     long logs_stamp = 0, norm_stamp = -1, alt_stamp = -1;
     double norm_width = -1, alt_width = -1;
+    double norm_counts[max_states] = {}, norm_unknown = -1;
     void update_norms(Node *query_node);
 
     vector<double> cd_lb = {}, cd_ub = {}, cd_time = {};

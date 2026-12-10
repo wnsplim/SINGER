@@ -30,8 +30,14 @@ public:
     double kappa = 1;
     vector<double> exchangeabilities = {1.0};
     int stamp = 0;
+    int closed_form = 0;
+    double closed_rate[3] = {};
 
     void set(const string &model, const vector<double> &frequencies, const vector<double> &exchangeabilities, double kappa);
+
+    void closed_terms(double x, double *E) const;
+
+    double closed_value(const double *E, int i, int j) const;
 
     void set_gamma(int k, double shape);
 
@@ -62,15 +68,22 @@ public:
         refresh();
     }
 
-    bool has_kappa() const { return name == "K80" or name == "HKY"; }
+    bool has_kappa() const { return name == "HKY"; }
 
     bool has_frequencies() const { return name == "F81" or name == "HKY" or name == "GTR"; }
 
-    bool has_exchangeabilities() const { return name == "GTR"; }
+    bool has_exchangeabilities() const { return name == "GTR" or name == "K3ST"; }
+
+    vector<int> exchangeability_classes() const {
+        if (name == "K3ST") {
+            return {0, 1, 2, 2, 1, 0};
+        }
+        return {0, 1, 2, 3, 4, 5};
+    }
 
     bool continuous_gamma() const { return categories == 0; }
 
-    bool base_symmetric() const { return name == "JC" or name == "K80"; }
+    bool base_symmetric() const { return name == "JC" or name == "K3ST"; }
 
     void transition(double x, double *T) const {
         if (branch_product) {

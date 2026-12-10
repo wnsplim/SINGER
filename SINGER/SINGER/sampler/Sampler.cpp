@@ -120,16 +120,21 @@ void Sampler::update_model(const function<double()> &log_likelihood, int repeats
         decide(log_dirichlet(model.pi, b) - log_dirichlet(p2, a));
     }
     for (int n = 0; n < repeats and substitution and model.has_exchangeabilities(); n++) {
-        int m = (int) model.exchangeabilities.size();
+        vector<int> cls = model.exchangeability_classes();
+        int m = *max_element(cls.begin(), cls.end()) + 1;
         vector<double> s(m), a(m), b(m);
+        for (int p = 0; p < (int) cls.size(); p++) {
+            s[cls[p]] = model.exchangeabilities[p]/m;
+        }
         for (int i = 0; i < m; i++) {
-            s[i] = model.exchangeabilities[i]/m;
             a[i] = concentration_r*s[i];
         }
         vector<double> s2 = dirichlet_draw(a);
         for (int i = 0; i < m; i++) {
             b[i] = concentration_r*s2[i];
-            arg.model.exchangeabilities[i] = m*s2[i];
+        }
+        for (int p = 0; p < (int) cls.size(); p++) {
+            arg.model.exchangeabilities[p] = m*s2[cls[p]];
         }
         arg.model.refresh();
         decide(log_dirichlet(s, b) - log_dirichlet(s2, a));

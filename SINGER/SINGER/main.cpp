@@ -378,12 +378,12 @@ int main(int argc, const char * argv[]) {
         }
         else if (arg == "-model") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
-                cerr << "Error: -model flag expects binary, JC, K80, F81, HKY or GTR. " << endl;
+                cerr << "Error: -model flag expects binary, JC, K3ST, F81, HKY or GTR. " << endl;
                 exit(1);
             }
             model_name = args[++i];
-            if (model_name != "binary" and model_name != "JC" and model_name != "K80" and model_name != "F81" and model_name != "HKY" and model_name != "GTR") {
-                cerr << "Error: -model flag expects binary, JC, K80, F81, HKY or GTR. " << endl;
+            if (model_name != "binary" and model_name != "JC" and model_name != "K3ST" and model_name != "F81" and model_name != "HKY" and model_name != "GTR") {
+                cerr << "Error: -model flag expects binary, JC, K3ST, F81, HKY or GTR. " << endl;
                 exit(1);
             }
         }
@@ -547,7 +547,7 @@ int main(int argc, const char * argv[]) {
     bool four_state = model_name != "binary";
     if (alignment) {
         if (!four_state) {
-            refuse("an alignment input needs -model JC, K80, F81, HKY or GTR. ");
+            refuse("an alignment input needs -model JC, K3ST, F81, HKY or GTR. ");
         }
         if (ploidy == 2 and given_flag("-ploidy")) {
             refuse("each sequence of an alignment is one haplotype, so -ploidy 2 applies to VCF input only. ");
@@ -559,7 +559,7 @@ int main(int argc, const char * argv[]) {
             }
         }
     } else if (model_name == "F81" or model_name == "HKY" or model_name == "GTR") {
-        refuse("a VCF has no bases at its invariant sites, which F81, HKY and GTR need for the base frequencies; a VCF input takes -model binary, JC or K80. ");
+        refuse("a VCF has no bases at its invariant sites, which F81, HKY and GTR need for the base frequencies; a VCF input takes -model binary, JC or K3ST. ");
     }
     if (ploidy == 1 and (genotype_lik or phase)) {
         refuse("-genotype_lik and -phase need -ploidy 2. ");
@@ -582,7 +582,7 @@ int main(int argc, const char * argv[]) {
     } else {
         for (string flag : {"-augment", "-gamma"}) {
             if (given_flag(flag)) {
-                refuse(flag + " applies to JC, K80, F81, HKY and GTR. ");
+                refuse(flag + " applies to JC, K3ST, F81, HKY and GTR. ");
             }
         }
     }

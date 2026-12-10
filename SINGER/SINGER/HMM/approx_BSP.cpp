@@ -608,10 +608,17 @@ void approx_BSP::update_norms(Node *query_node) {
             null_logs_valid = true;
             log_node = query_node;
             log_unit = eh->unit;
+            logs_stamp++;
         }
-        norms.resize(dim);
         const double *c = eh->base_counts;
         double u = eh->unknown_count;
+        if (norm_stamp == logs_stamp and u == norm_unknown and equal(c, c + S, norm_counts)) {
+            return;
+        }
+        norm_stamp = logs_stamp;
+        norm_unknown = u;
+        copy(c, c + S, norm_counts);
+        norms.resize(dim);
         for (int i = 0; i < dim; i++) {
             const double *l = &null_logs[(S + 1)*i];
             double v = 0;

@@ -194,7 +194,16 @@ const Joint_terms &ARG::joint_terms(const Join_case &cn, const Join_case &co, co
     j.T = rest;
     bool gamma = model.continuous_gamma();
     long double al = model.alpha, Lf = (long double) fwd[0] + fwd[1] + fwd[2] + fwd[3];
+    bool sym = model.base_symmetric();
     for (int b = 0; b < model.states; b++) {
+        if (sym and b > 0) {
+            j.A[b] = j.A[0];
+            j.log_c[b] = j.log_c[0];
+            j.F[b] = j.F[0];
+            j.R[b] = j.R[0];
+            j.Fc[b] = j.Fc[0];
+            continue;
+        }
         long double q = -(long double) model.rate(b, b);
         j.A[b] = (double) (al + q*rest);
         j.log_c[b] = logl(model.pi[b]) + (gamma ? al*(logl(al) - logl(al + q*rest)) : -q*rest);
@@ -208,6 +217,9 @@ const Joint_terms &ARG::joint_terms(const Join_case &cn, const Join_case &co, co
 long double ARG::joint_log_mix(const Joint_terms &j, const long double *v, int base) const {
     if (base >= 0) {
         return logl(v[base]);
+    }
+    if (model.base_symmetric()) {
+        return j.log_c[0] + logl(model.states*v[0]);
     }
     long double top = *max_element(j.log_c, j.log_c + model.states), total = 0;
     for (int b = 0; b < model.states; b++) {
@@ -262,6 +274,10 @@ double ARG::data_length(const Flat_tree &flat, const Tree_order &t, const vector
 }
 
 void ARG::pattern_weights(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, double unit, array<double, max_states> &w) const {
+    if (model.base_symmetric()) {
+        fill(w.begin(), w.begin() + model.states, 1.0);
+        return;
+    }
     double T = data_length(flat, t, below);
     double x[max_states], top = -numeric_limits<double>::infinity();
     for (int b = 0; b < model.states; b++) {
@@ -278,19 +294,24 @@ void ARG::pattern_weights(const Flat_tree &flat, const Tree_order &t, const vect
     }
 }
 
-void ARG::pattern_groups(int bin, vector<Pattern_group> &out) {
-    const Bin_gaps &g = gaps_of(bin);
+int ARG::forced_size() const {
     int n = 0;
     for (Node *s : sample_nodes) {
         n = max(n, s->index + 1);
     }
+    return n;
+}
+
+void ARG::pattern_groups(int bin, int n, vector<Pattern_group> &out) {
+    const Bin_gaps &g = gaps_of(bin);
     double x0 = coordinates[bin], x1 = coordinates[bin + 1];
     out.resize(1);
     out[0].forced.assign(n, 0);
     out[0].ranges.clear();
     out[0].count = g.all_bases;
     out[0].unknown = g.all_count;
-    vector<char> forced(n, 0);
+    vector<char> &forced = history_forced;
+    forced.assign(n, 0);
     int gaps = 0;
     size_t used = 1;
     double prev = x0;
@@ -577,7 +598,7 @@ void ARG::pattern_fill(const Flat_tree &flat, const Tree_order &t, double unit, 
         }
     }
     double t_d = query->time, al = model.alpha;
-    bool gamma = model.continuous_gamma(), unknown = unknown_base();
+    bool gamma = model.continuous_gamma(), unknown = unknown_base(), sym = model.base_symmetric();
     for (int k = 0; k < nb; k++) {
         if (!main[k]) {
             continue;
@@ -586,14 +607,19 @@ void ARG::pattern_fill(const Flat_tree &flat, const Tree_order &t, double unit, 
             s.kind[k] = ROOT;
         } else if (below[k] > 0) {
             s.kind[k] = E1;
-            double l0 = unit*flat.lengths[k], total = 0;
+            double l0 = unit*flat.lengths[k], total = 0, D = 0, w = 0;
             for (int b = 0; b < S; b++) {
-                double q = -model.rate(b, b), D = gamma ? model.rate_integrated_entry(b, al + q*(s.T - l0), l0) : model.transition_entry(l0, b, b);
+                double q = -model.rate(b, b);
+                if (!(sym and b > 0)) {
+                    D = gamma ? model.rate_integrated_entry(b, al + q*(s.T - l0), l0) : model.transition_entry(l0, b, b);
+                }
                 if (!unknown) {
                     s.fixed[S*k + b] = D;
                     continue;
                 }
-                double w = s.weight[b]*(gamma ? exp(al*(log(al + q*s.T) - log(al + q*(s.T - l0)))) : exp(q*l0));
+                if (!(sym and b > 0)) {
+                    w = s.weight[b]*(gamma ? exp(al*(log(al + q*s.T) - log(al + q*(s.T - l0)))) : exp(q*l0));
+                }
                 s.fixed[S*k + b] = w;
                 total += w*D;
             }
@@ -607,7 +633,7 @@ void ARG::pattern_fill(const Flat_tree &flat, const Tree_order &t, double unit, 
             }
             double L = unit*(flat.parents[w].first->time - t_d);
             for (int b = 0; b < S; b++) {
-                s.fixed[S*k + b] = pattern_entry(b, s.T, L);
+                s.fixed[S*k + b] = sym and b > 0 ? s.fixed[S*k] : pattern_entry(b, s.T, L);
             }
         }
     }
@@ -823,7 +849,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
     auto nn = added.begin(), nj = joins.begin(), on = removed_branches.begin(), oj = joining_branches.begin();
     Branch rn, bn, ro, bo;
     bool stale = true, unknown = unknown_base();
-    int S = model.states;
+    int S = model.states, n_forced = forced_size();
     vector<pair<double, int>> path, path_u, path_l, listed, replaced;
     vector<Node *> chain;
     vector<double> chosen;
@@ -1237,7 +1263,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
             }
         }
         unit = unit_bin;
-        pattern_groups(bin, history_groups);
+        pattern_groups(bin, n_forced, history_groups);
         for (Pattern_group &g : history_groups) {
             column_below(flat, t, x, &g.forced, below);
             bool data = d->is_sample ? !g.forced[d->index] : below[d->flat_index] > 0;
@@ -1429,7 +1455,7 @@ void ARG::history_statistics(History_statistics &s) {
     auto r_it = recombinations.begin();
     auto mut_it = mutation_sites.lower_bound(0);
     bool stale = true;
-    int S = model.states;
+    int S = model.states, n_forced = forced_size();
     for (int i = 0; i < bin_num; i++) {
         double x0 = coordinates[i], x1 = coordinates[i + 1];
         while (r_it != recombinations.end() and r_it->first <= x0) {
@@ -1442,7 +1468,7 @@ void ARG::history_statistics(History_statistics &s) {
             stale = false;
         }
         double unit = penalty*thetas[i]/(x1 - x0);
-        pattern_groups(i, history_groups);
+        pattern_groups(i, n_forced, history_groups);
         for (Pattern_group &g : history_groups) {
             column_below(flat, t, x0, &g.forced, below);
             if (below[t.top] == 0) {

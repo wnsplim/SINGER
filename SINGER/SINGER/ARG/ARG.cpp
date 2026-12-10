@@ -1341,11 +1341,7 @@ void ARG::draw_mutations(const function<double(Node *)> *time_of, map<double, ve
     Flat_tree flat2;
     Tree_order t2;
     Peel p2;
-    int samples = 0;
-    for (Node *s : sample_nodes) {
-        samples = max(samples, s->index + 1);
-    }
-    vector<char> forced(samples, 0);
+    vector<char> forced(forced_size(), 0);
     vector<int> below;
     auto r2 = recombinations.begin();
     bool stale2 = true;
