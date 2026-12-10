@@ -1259,6 +1259,9 @@ void ARG::draw_mutations(const function<double(Node *)> *time_of, map<double, ve
         exception_sites.assign(bin_num, {});
         exception_journaled.assign(bin_num, 0);
     }
+    stored_counts.clear();
+    stored_time = time_of;
+    counts_stored = !chain_state;
     Flat_tree flat;
     Tree_order t;
     Peel p;
@@ -1300,6 +1303,9 @@ void ARG::draw_mutations(const function<double(Node *)> *time_of, map<double, ve
         } else {
             mixture_counts(flat, t, unit, pos, p, above, differs, informed_msg, informed_tip);
             draw_site_states(flat, t, unit, pos, p, state, category);
+        }
+        if (!chain_state) {
+            stored_counts[pos] = {differs, informed_tip};
         }
         double u = unit*model.rates[category];
         int S = model.states;
@@ -1377,6 +1383,9 @@ void ARG::draw_mutations(const function<double(Node *)> *time_of, map<double, ve
             array<double, max_states> weight = {};
             double weight_total = 0;
             bool have_weight = false;
+            vector<vector<Peel>> seg_peel(S, vector<Peel>(K));
+            vector<vector<double>> seg_z(S, vector<double>(K));
+            vector<char> seg_have(S, 0);
             for (double x = ceil(s); x < t; x += 1) {
                 while (mut_it != mutation_sites.end() and *mut_it < x) {
                     ++mut_it;
@@ -1420,13 +1429,31 @@ void ARG::draw_mutations(const function<double(Node *)> *time_of, map<double, ve
                         continue;
                     }
                 }
+                if (!seg_have[base]) {
+                    for (int k = 0; k < K; k++) {
+                        Peel &q = seg_peel[base][k];
+                        peel_site(flat2, t2, unit*model.rates[k], 0.0, q, base, &forced);
+                        seg_z[base][k] = root_value(q.msg[t2.top], q.count[0] > 0, q.count[1] > 0);
+                    }
+                    seg_have[base] = 1;
+                }
+                double z_total = 0;
+                for (int k = 0; k < K; k++) {
+                    z_total += seg_z[base][k];
+                }
+                double draw = uniform_random()*z_total;
                 int category = 0;
-                draw_site_states(flat2, t2, unit, 0.0, p2, state, category, base, &forced);
+                while (category < K - 1 and draw >= seg_z[base][category]) {
+                    draw -= seg_z[base][category];
+                    category++;
+                }
+                Peel &pk = seg_peel[base][category];
+                draw_states(flat2, t2, unit*model.rates[category], pk, state);
                 double u = unit*model.rates[category];
-                const double *P = edge_transitions(model, flat2, u, p2);
+                const double *P = edge_transitions(model, flat2, u, pk);
                 vector<Mutation_row> *rows = nullptr;
                 for (int k = 0; k < nb; k++) {
-                    if (k == t2.top or (chain_state ? below[k] == 0 : p2.missing[k])) {
+                    if (k == t2.top or (chain_state ? below[k] == 0 : pk.missing[k])) {
                         continue;
                     }
                     model.sample_path(state[t2.up[k]], state[k], u*flat2.lengths[k], P[S*S*k + S*state[t2.up[k]] + state[k]], path);
@@ -1743,6 +1770,8 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
     vector<Msg> above;
     vector<double> differs;
     vector<char> informed_msg, informed_tip;
+    bool reuse = counts_stored and stored_time == time_of;
+    counts_stored = false;
     auto r_it = recombinations.begin();
     bool stale = true;
     int bin = 0;
@@ -1762,7 +1791,11 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
             bin++;
         }
         double unit = penalty*thetas[bin]/(coordinates[bin + 1] - coordinates[bin]);
-        if (model.rates.size() == 1) {
+        if (reuse) {
+            const auto &c = stored_counts.at(pos);
+            differs = c.first;
+            informed_tip = c.second;
+        } else if (model.rates.size() == 1) {
             peel_site(flat, t, unit, pos, p);
             outside_messages(flat, t, unit, p, above);
             site_counts(flat, t, unit, p, above, differs, informed_msg, informed_tip);
@@ -1793,6 +1826,23 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
     vector<double> differs2;
     vector<char> informed_msg2, informed_tip2;
     vector<char> forced(sample_nodes.size(), 0);
+    int memo_stamp = -1, forced_count = 0;
+    double memo_unit = -1;
+    map<pair<vector<char>, int>, double> memo_weight;
+    map<pair<vector<char>, int>, pair<vector<double>, vector<char>>> memo_counts;
+    array<char, max_states> have_weight0 = {}, have_counts0 = {};
+    array<double, max_states> weight0 = {};
+    array<pair<vector<double>, vector<char>>, max_states> counts0;
+    auto memo_check = [&](double unit) {
+        if (memo_stamp != flat2.stamp or memo_unit != unit) {
+            memo_stamp = flat2.stamp;
+            memo_unit = unit;
+            memo_weight.clear();
+            memo_counts.clear();
+            have_weight0.fill(0);
+            have_counts0.fill(0);
+        }
+    };
     auto r2 = recombinations.begin();
     bool stale2 = true;
     for (int b2 = 0; b2 < bin_num and coordinates[b2] < sequence_length; b2++) {
@@ -1827,6 +1877,38 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
                 }
             }
         };
+        auto base_counts = [&](int base) {
+            memo_check(unit);
+            base = model.base_symmetric() ? 0 : base;
+            if (forced_count == 0) {
+                if (!have_counts0[base]) {
+                    mixture_counts(flat2, t2, unit, 0.0, p2, above2, differs2, informed_msg2, informed_tip2, base, &forced);
+                    counts0[base] = {differs2, informed_tip2};
+                    have_counts0[base] = 1;
+                    return;
+                }
+                differs2 = counts0[base].first;
+                informed_tip2 = counts0[base].second;
+                return;
+            }
+            auto key = make_pair(forced, base);
+            auto it = memo_counts.find(key);
+            if (it != memo_counts.end()) {
+                differs2 = it->second.first;
+                informed_tip2 = it->second.second;
+                return;
+            }
+            mixture_counts(flat2, t2, unit, 0.0, p2, above2, differs2, informed_msg2, informed_tip2, base, &forced);
+            memo_counts.emplace(key, make_pair(differs2, informed_tip2));
+        };
+        auto base_weight = [&](int base) {
+            double v = 0;
+            for (int k = 0; k < K; k++) {
+                peel_site(flat2, t2, unit*model.rates[k], 0.0, p2, base, &forced);
+                v += root_value(p2.msg[t2.top], p2.count[0] > 0, p2.count[1] > 0);
+            }
+            return v;
+        };
         auto score = [&](const array<double, max_states> &n, double count) {
             if (unknown) {
                 if (count == 0) {
@@ -1835,16 +1917,26 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
                 array<double, max_states> weight = {};
                 double total = 0;
                 for (int base = 0; base < S; base++) {
-                    double v = 0;
-                    for (int k = 0; k < K; k++) {
-                        peel_site(flat2, t2, unit*model.rates[k], 0.0, p2, base, &forced);
-                        v += root_value(p2.msg[t2.top], p2.count[0] > 0, p2.count[1] > 0);
+                    memo_check(unit);
+                    int key_base = model.base_symmetric() ? 0 : base;
+                    if (forced_count == 0) {
+                        if (!have_weight0[key_base]) {
+                            weight0[key_base] = base_weight(key_base);
+                            have_weight0[key_base] = 1;
+                        }
+                        weight[base] = weight0[key_base];
+                    } else {
+                        auto key = make_pair(forced, key_base);
+                        auto it = memo_weight.find(key);
+                        if (it == memo_weight.end()) {
+                            it = memo_weight.emplace(key, base_weight(key_base)).first;
+                        }
+                        weight[base] = it->second;
                     }
-                    weight[base] = v;
                     total += weight[base];
                 }
                 for (int base = 0; base < S; base++) {
-                    mixture_counts(flat2, t2, unit, 0.0, p2, above2, differs2, informed_msg2, informed_tip2, base, &forced);
+                    base_counts(base);
                     add_counts(count*weight[base]/total);
                 }
                 return;
@@ -1853,11 +1945,12 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
                 if (n[base] == 0) {
                     continue;
                 }
-                mixture_counts(flat2, t2, unit, 0.0, p2, above2, differs2, informed_msg2, informed_tip2, base, &forced);
+                base_counts(base);
                 add_counts(n[base]);
             }
         };
         fill(forced.begin(), forced.end(), 0);
+        forced_count = 0;
         array<double, max_states> rest = g.all_bases;
         double rest_unknown = g.all_count;
         for (size_t j = 0; j < g.sample.size(); j++) {
@@ -1868,6 +1961,7 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
                 }
                 rest_unknown -= g.before[j];
             }
+            forced_count += (g.d[j] < 0) - forced[g.sample[j]];
             forced[g.sample[j]] = g.d[j] < 0;
         }
         if (g.tail > 0) {
@@ -1878,6 +1972,7 @@ void ARG::expected_counts(const function<double(Node *)> *time_of, const functio
             rest_unknown -= g.tail;
         }
         fill(forced.begin(), forced.end(), 0);
+        forced_count = 0;
         score(rest, rest_unknown);
     }
 }

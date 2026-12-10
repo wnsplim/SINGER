@@ -9,8 +9,12 @@
 #define Threader_smc_hpp
 
 #include <stdio.h>
+#include <array>
 #include <chrono>
+#include <deque>
+#include <map>
 #include <sstream>
+#include <tuple>
 #include "ARG.hpp"
 #include "Emission.hpp"
 #include "approx_BSP.hpp"
@@ -141,6 +145,13 @@ public:
     int base_tree = -1;
     Node *base_query = nullptr;
     double base_unit = -1;
+    map<tuple<double, Node *, double>, int> group_slot = {};
+    deque<array<Site_messages, max_states>> group_store = {};
+    int group_used = 0;
+    array<Site_messages, max_states> *base_set = nullptr;
+    map<tuple<double, Node *, double, vector<char>, int>, int> pattern_slot = {};
+    deque<Site_messages> pattern_store = {};
+    int pattern_used = 0;
 
 };
 

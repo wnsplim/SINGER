@@ -250,11 +250,16 @@ double Emission::mut_emit(Branch &branch, double emit, const Edge_matrices *cach
     for (const Site_messages *site : sites) {
         emit *= mixture_with(S, *site, k, cached);
     }
+    bool sym = model->base_symmetric();
     for (size_t i = 0; i < groups.size(); i++) {
-        emit *= pow(mixture_with(S, *groups[i], k, cached), group_weights[i]);
+        double w = group_weights[i];
+        while (sym and i + 1 < groups.size() and groups[i + 1] == groups[i]) {
+            w += group_weights[++i];
+        }
+        emit *= pow(mixture_with(S, *groups[i], k, cached), w);
     }
     for (auto &u : unknown_groups) {
-        emit *= pow(mixture_unknown(S, u.first, k, cached), u.second);
+        emit *= pow(sym ? mixture_with(S, *u.first[0], k, cached) : mixture_unknown(S, u.first, k, cached), u.second);
     }
     return emit;
 }
@@ -274,6 +279,14 @@ void Emission::null_logs_base(Branch &branch, const Edge_matrices *cached, doubl
             out[b] = m.silent or unknown ? 0.0 : -log(pattern_value(*model, m, k, cached[0], b));
         }
         out[S] = unknown and !m.silent ? -log(pattern_mixture(*model, m, k, cached[0])) : 0.0;
+        return;
+    }
+    if (model->base_symmetric()) {
+        double v = -log(mixture_with(S, *base_groups[0], k, cached));
+        for (int b = 0; b < S; b++) {
+            out[b] = v;
+        }
+        out[S] = unknown_count > 0 ? v : 0.0;
         return;
     }
     for (int b = 0; b < S; b++) {

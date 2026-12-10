@@ -45,6 +45,8 @@ void Site_model::set(const string &model, const vector<double> &frequencies, con
     }
     decompose();
     find_h_max();
+    memo_x.assign((size_t) 1 << memo_bits, NAN);
+    memo_T.assign((size_t) (S*S) << memo_bits, 0.0);
 }
 
 static double stay_phi2(double lambda, double q, double x) {

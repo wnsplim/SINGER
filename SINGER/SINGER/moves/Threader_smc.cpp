@@ -49,6 +49,11 @@ void Threader_smc::reset() {
     splits.clear();
     site_slot.clear();
     emit_trees = 0;
+    group_slot.clear();
+    group_used = 0;
+    base_tree = -1;
+    pattern_slot.clear();
+    pattern_used = 0;
 }
 
 static bool held_between(ARG &a, Node *n, double x, double y) {
@@ -131,7 +136,7 @@ void Threader_smc::rethread_sample(ARG &a, Node *n) {
 
 void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double> cut_point) {
     cut_time = get<2>(cut_point);
-    sparse = !a.augment and !no_data and a.genotype_likelihoods.empty();
+    sparse = !a.augment and !no_data;
     a.remove(cut_point);
     if (a.augment) {
         a.detach_histories();
@@ -168,6 +173,9 @@ void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double>
         }
         int K = (int) a.model.rates.size();
         for (int slot = 0; sparse and slot < (int) site_slot.size(); slot++) {
+            if (full_stamp[slot_site[slot]] != a.model.stamp) {
+                continue;
+            }
             for (int c = 0; c < K; c++) {
                 full_in[slot_site[slot]*K + c].swap(next_in[slot*K + c]);
             }
@@ -326,6 +334,8 @@ double Threader_smc::history_log_ratio(ARG &a) {
 double Threader_smc::data_log_ratio(ARG &a) {
     ratio_flat.assign(a.start_tree);
     int S = a.model.states, nbase = S == 2 ? 1 : S, K = (int) a.model.rates.size();
+    bool sym = a.model.base_symmetric();
+    int ncomp = sym ? 1 : nbase;
     ratio_ref.resize(nbase*K);
     ratio_pattern.resize(nbase*K);
     Msg prior = {};
@@ -428,6 +438,9 @@ double Threader_smc::data_log_ratio(ARG &a) {
         return log((w_n - c)/(w_o - c));
     };
     auto pattern_log_ratio_unknown = [&](const vector<vector<Msg>> &set) {
+        if (sym) {
+            return pattern_log_ratio(set, 0);
+        }
         double sum_o = 0, sum_n = 0;
         for (int b = 0; b < S; b++) {
             double w_o, w_n;
@@ -439,7 +452,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
     };
     auto apply_pattern = [&]() {
         if (!pattern_valid) {
-            for (int i = 0; i < nbase*K; i++) {
+            for (int i = 0; i < ncomp*K; i++) {
                 ratio_pattern[i] = ratio_ref[i];
                 for (int s : missing_list) {
                     int k = ratio_order.leaf[s];
@@ -454,7 +467,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
             if (target[s] != missing[s]) {
                 missing[s] = target[s];
                 int k = ratio_order.leaf[s];
-                for (int i = 0; i < nbase*K; i++) {
+                for (int i = 0; i < ncomp*K; i++) {
                     ratio_pattern[i][k] = missing[s] ? ones : a.leaf_message(a.model.branch_product ? 0 : 1 << (i/K));
                     a.repeel_path(ratio_flat, ratio_order, unit*a.model.rates[i % K], k, ratio_pattern[i]);
                 }
@@ -464,7 +477,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
         }
         if (!pattern_value_valid) {
             for (int b = 0; b < nbase; b++) {
-                pattern_value[b] = pattern_log_ratio(ratio_pattern, b);
+                pattern_value[b] = b < ncomp ? pattern_log_ratio(ratio_pattern, b) : pattern_value[0];
             }
             if (unknown) {
                 pattern_value_u = pattern_log_ratio_unknown(ratio_pattern);
@@ -547,7 +560,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
                 order_stale = false;
             }
             unit = c;
-            for (int b = 0; b < nbase; b++) {
+            for (int b = 0; b < ncomp; b++) {
                 for (int k = 0; k < K; k++) {
                     a.reference_peel(ratio_flat, ratio_order, unit*a.model.rates[k], ratio_ref[b*K + k], b);
                 }
@@ -584,7 +597,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
             swap(observed_main, all_main);
             swap(observed_sub, all_sub);
             for (int b = 0; b < nbase; b++) {
-                ref_value[b] = pattern_log_ratio(ratio_ref, b);
+                ref_value[b] = b < ncomp ? pattern_log_ratio(ratio_ref, b) : ref_value[0];
             }
             if (unknown) {
                 ref_value_u = pattern_log_ratio_unknown(ratio_ref);
@@ -780,6 +793,7 @@ void Threader_smc::set_emission_groups(ARG &a, Emission &e, bool &stale, int bin
     if (a.model.branch_product) {
         return;
     }
+    bool sym = a.model.base_symmetric();
     prepare_emission_tree(a, stale, tree);
     double unit = a.penalty*a.thetas[bin]/(a.coordinates[bin + 1] - a.coordinates[bin]);
     int S = a.model.states;
@@ -819,41 +833,59 @@ void Threader_smc::set_emission_groups(ARG &a, Emission &e, bool &stale, int bin
     }
     group_missing.assign(n, 0);
     if (base_tree != emit_trees - 1 or base_query != query_node or base_unit != unit) {
-        for (int b = 0; b < S; b++) {
-            a.emission_site(emit_flat, emit_order, unit, 0.0, query_node, emit_peel, base_pool[b], b, &group_missing);
-            base_pool[b].tree = emit_trees - 1;
+        auto key = make_tuple(prev(a.recombinations.upper_bound(a.coordinates[bin]))->first, query_node, unit);
+        auto it = group_slot.find(key);
+        if (it == group_slot.end()) {
+            if (group_used == (int) group_store.size()) {
+                group_store.emplace_back();
+            }
+            array<Site_messages, max_states> &set = group_store[group_used];
+            for (int b = 0; b < (sym ? 1 : S); b++) {
+                a.emission_site(emit_flat, emit_order, unit, 0.0, query_node, emit_peel, set[b], b, &group_missing);
+                set[b].tree = emit_trees - 1;
+            }
+            it = group_slot.emplace(key, group_used++).first;
         }
+        base_set = &group_store[it->second];
         base_tree = emit_trees - 1;
         base_query = query_node;
         base_unit = unit;
     }
     for (int b = 0; b < S; b++) {
-        e.base_groups[b] = &base_pool[b];
+        e.base_groups[b] = &(*base_set)[sym ? 0 : b];
     }
     bool unknown = a.unknown_base();
     array<double, max_states> rest = g.all_bases;
     double rest_unknown = unknown ? g.all_count : 0.0;
-    size_t used = 0;
+    double tree_x = prev(a.recombinations.upper_bound(a.coordinates[bin]))->first;
+    vector<const Site_messages *> used_groups;
     vector<size_t> unknown_slots;
     vector<double> unknown_weights;
     auto add_group = [&](const array<double, max_states> &n, double count) {
         if (unknown) {
-            unknown_slots.push_back(used);
+            unknown_slots.push_back(used_groups.size());
             unknown_weights.push_back(count);
         }
         for (int b = 0; b < S; b++) {
             if (!unknown and n[b] <= 0) {
                 continue;
             }
-            if (used == group_pool.size()) {
-                group_pool.emplace_back();
+            int base = sym ? 0 : b;
+            auto key = make_tuple(tree_x, query_node, unit, group_missing, base);
+            auto it = pattern_slot.find(key);
+            if (it == pattern_slot.end()) {
+                if (pattern_used == (int) pattern_store.size()) {
+                    pattern_store.emplace_back();
+                }
+                Site_messages &s = pattern_store[pattern_used];
+                a.emission_site(emit_flat, emit_order, unit, 0.0, query_node, emit_peel, s, base, &group_missing);
+                s.tree = emit_trees - 1;
+                it = pattern_slot.emplace(key, pattern_used++).first;
             }
-            a.emission_site(emit_flat, emit_order, unit, 0.0, query_node, emit_peel, group_pool[used], b, &group_missing);
-            group_pool[used].tree = emit_trees - 1;
+            used_groups.push_back(&pattern_store[it->second]);
             if (!unknown) {
                 e.group_weights.push_back(n[b]);
             }
-            used++;
         }
     };
     for (size_t j = 0; j < g.sample.size(); j++) {
@@ -882,14 +914,12 @@ void Threader_smc::set_emission_groups(ARG &a, Emission &e, bool &stale, int bin
         for (size_t i = 0; i < unknown_slots.size(); i++) {
             array<const Site_messages *, max_states> set = {};
             for (int b = 0; b < S; b++) {
-                set[b] = &group_pool[unknown_slots[i] + b];
+                set[b] = used_groups[unknown_slots[i] + b];
             }
             e.unknown_groups.push_back({set, unknown_weights[i]});
         }
     } else {
-        for (size_t i = 0; i < used; i++) {
-            e.groups.push_back(&group_pool[i]);
-        }
+        e.groups = used_groups;
     }
 }
 
@@ -922,7 +952,11 @@ void Threader_smc::set_emission_sites(ARG &a, Emission &e, bool &stale, int bin,
                     next_in.resize((slot + 1)*K);
                 }
                 slot_site[slot] = site;
-                if (full_stamp[site] == a.model.stamp) {
+                auto [lo, hi] = a.entries_in(query_leaf, m.first, nextafter(m.first, numeric_limits<double>::infinity()));
+                if (lo != hi) {
+                    full_stamp[site] = -1;
+                    a.cell_sum_site(emit_flat, emit_order, unit, a.genotype_likelihoods[*lo], query_leaf, query_node, emit_peel, site_pool[slot]);
+                } else if (full_stamp[site] == a.model.stamp) {
                     a.sparse_site(emit_flat, emit_order, unit, m.first, query_node, removed_upper, joined_upper, cut_time, emit_peel, site_pool[slot], &full_in[site*K], &full_empty[site*K]);
                 } else {
                     a.emission_site(emit_flat, emit_order, unit, m.first, query_node, emit_peel, site_pool[slot]);

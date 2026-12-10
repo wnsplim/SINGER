@@ -506,6 +506,10 @@ public:
 
     void draw_mutations(const function<double(Node *)> *time_of, map<double, vector<Mutation_row>> &out, bool state);
 
+    map<double, pair<vector<double>, vector<char>>> stored_counts = {};
+    const function<double(Node *)> *stored_time = nullptr;
+    bool counts_stored = false;
+
     vector<tuple<int, int, double, double>> branch_rows();
 
     void informed_edges(const function<void(Node *, Node *, double, double)> &add);

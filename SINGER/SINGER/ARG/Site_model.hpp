@@ -6,6 +6,9 @@
 #ifndef Site_model_hpp
 #define Site_model_hpp
 
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <utility>
@@ -67,6 +70,8 @@ public:
 
     bool continuous_gamma() const { return categories == 0; }
 
+    bool base_symmetric() const { return name == "JC" or name == "K80"; }
+
     void transition(double x, double *T) const {
         if (branch_product) {
             T[0] = 1;
@@ -75,7 +80,17 @@ public:
             T[3] = 1;
             return;
         }
+        int SS = states*states;
+        uint64_t bits;
+        memcpy(&bits, &x, sizeof bits);
+        size_t slot = (size_t) ((bits*0x9E3779B97F4A7C15ULL) >> (64 - memo_bits));
+        if (memo_x[slot] == x) {
+            memcpy(T, &memo_T[SS*slot], SS*sizeof(double));
+            return;
+        }
         transition_eigen(x, T);
+        memo_x[slot] = x;
+        memcpy(&memo_T[SS*slot], T, SS*sizeof(double));
     }
 
     void transition_eigen(double x, double *T) const;
@@ -122,6 +137,9 @@ private:
     vector<double> distinct = {};
     vector<double> cijg = {};
     vector<double> split_terms = {};
+    static const int memo_bits = 12;
+    mutable vector<double> memo_x = {};
+    mutable vector<double> memo_T = {};
 
     void decompose();
 
