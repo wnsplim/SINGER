@@ -150,6 +150,9 @@ void Recombination::add(Branch prev_added_branch, Branch next_added_branch, Bran
         return;
     }
     find_nodes();
+    if (start_time < 0) {
+        return;
+    }
     if (prev_joining_branch == source_branch) {
         if (prev_added_branch.upper_node == next_added_branch.upper_node) {
             source_branch = Branch(prev_added_branch.upper_node, source_branch.upper_node);
