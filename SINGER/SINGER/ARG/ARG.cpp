@@ -9,6 +9,8 @@
 #include "Data_reader.hpp"
 #include <fstream>
 
+double ARG::span_hmm = 10;
+
 ARG::ARG() {}
 
 ARG::ARG(double N, double l) {
@@ -242,6 +244,7 @@ void ARG::window_copy_into(ARG &c, double lo_pos) {
     c.start = start;
     c.end = end;
     c.start_tree = start_tree;
+    c.left_branch = left_branch;
 }
 
 Node *ARG::get_query_node_at(double x) {
@@ -250,7 +253,84 @@ Node *ARG::get_query_node_at(double x) {
     return query_it->second.lower_node;
 }
 
-void ARG::remove(tuple<double, Branch, double> cut_point) {
+double ARG::stop_prob(int n) {
+    return 0.5*(1 - exp(-n/span_hmm));
+}
+
+bool ARG::draw_ends(const tuple<double, Branch, double> &cut_point, double &lo, double &hi) {
+    double pos = get<0>(cut_point), t = get<2>(cut_point);
+    vector<pair<Node *, Recombination *>> before, after;
+    lo = -1;
+    hi = INT_MAX;
+    int n = 0;
+    Branch right = get<1>(cut_point);
+    for (auto it = std::prev(recombinations.upper_bound(pos)); ; --it) {
+        Recombination &r = it->second;
+        Branch left = r.trace_backward(t, right);
+        if (left == Branch() or left.upper_node == root.get()) {
+            break;
+        }
+        if (left.upper_node == r.deleted_node and right.upper_node == r.inserted_node) {
+            if (uniform_random() < stop_prob(n)) {
+                lo = r.pos;
+                break;
+            }
+        } else {
+            n++;
+        }
+        if (left.upper_node != right.upper_node) {
+            before.push_back({right.upper_node, &r});
+        }
+        right = left;
+    }
+    n = 0;
+    Branch left = get<1>(cut_point);
+    for (auto it = recombinations.upper_bound(pos); ; ++it) {
+        Recombination &r = it->second;
+        right = r.trace_forward(t, left);
+        if (right == Branch() or right.upper_node == root.get()) {
+            break;
+        }
+        if (left.upper_node == r.deleted_node and right.upper_node == r.inserted_node) {
+            if (uniform_random() < stop_prob(n)) {
+                hi = r.pos;
+                break;
+            }
+        } else {
+            n++;
+        }
+        if (right.upper_node != left.upper_node) {
+            after.push_back({right.upper_node, &r});
+        }
+        left = right;
+    }
+    vector<pair<Node *, Recombination *>> changes(before.rbegin(), before.rend());
+    changes.insert(changes.end(), after.begin(), after.end());
+    for (size_t k = 0; k + 1 < changes.size(); k++) {
+        if (changes[k].first != changes[k].second->inserted_node and changes[k].first != changes[k + 1].second->deleted_node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ARG::write_left_end(const Branch &join) {
+    Node *p = left_branch.upper_node;
+    Recombination r({left_branch, Branch(join.lower_node, p), Branch(p, join.upper_node)}, {join, Branch(left_branch.lower_node, cut_node)});
+    r.set_pos(start);
+    recombinations[start] = r;
+}
+
+void ARG::write_right_end(const Branch &join) {
+    Node *p = right_branch.upper_node;
+    Recombination r({join, Branch(right_branch.lower_node, cut_node)}, {right_branch, Branch(join.lower_node, p), Branch(p, join.upper_node)});
+    r.set_pos(end);
+    recombinations[end] = r;
+    removed_branches[end] = Branch();
+    joining_branches[end] = Branch();
+}
+
+void ARG::remove(tuple<double, Branch, double> cut_point, double lo, double hi) {
     double pos;
     Branch center_branch;
     tie(pos, center_branch, cut_time) = cut_point;
@@ -279,7 +359,12 @@ void ARG::remove(tuple<double, Branch, double> cut_point) {
         joining_branches[min(r.pos, sequence_length)] = next_joining_branch;
         f_it++;
         prev_removed_branch = next_removed_branch;
+        if (r.pos == hi) {
+            break;
+        }
     }
+    right_branch = next_removed_branch;
+    Branch right_join = next_joining_branch;
     next_removed_branch = center_branch;
     prev_removed_branch = center_branch;
     while (prev_removed_branch != Branch()) {
@@ -299,14 +384,24 @@ void ARG::remove(tuple<double, Branch, double> cut_point) {
         prev_joining_branch = backward_tree.find_joining_branch(prev_removed_branch);
         r.remove(prev_removed_branch, next_removed_branch, prev_joining_branch, next_joining_branch, cut_node);
         next_removed_branch = prev_removed_branch;
+        if (r.pos == lo) {
+            break;
+        }
     }
+    left_branch = prev_removed_branch;
     start = removed_branches.begin()->first;
     end = removed_branches.rbegin()->first;
     remove_empty_recombinations();
     anchors_changed(start, end);
     cut_tree.remove(center_branch, cut_node);
-    backward_tree.remove(removed_branches.begin()->second, cut_node);
+    backward_tree.remove(left_branch == Branch() ? removed_branches.begin()->second : left_branch, cut_node);
     start_tree = move(backward_tree);
+    if (left_branch != Branch()) {
+        write_left_end(prev_joining_branch);
+    }
+    if (right_branch != Branch()) {
+        write_right_end(right_join);
+    }
 }
 
 void ARG::add(map<double, Branch> &new_joining_branches, map<double, Branch> &added_branches) {
@@ -380,7 +475,7 @@ bool ARG::empties_cut_span_end_recombination(map<double, Branch> &new_joining_br
 Branch ARG::lineage_branch_before(map<double, Branch> &lineage, double x) {
     auto it = lineage.lower_bound(x);
     if (it == lineage.begin()) {
-        return Branch();
+        return left_branch;
     }
     return prev(it)->second;
 }
@@ -389,12 +484,21 @@ void ARG::smc_sample_recombinations(map<double, Branch> &lineage) {
     RSP_smc rsp = RSP_smc();
     Tree tree = start_tree;
     auto it = recombinations.upper_bound(start);
+    if (left_branch != Branch()) {
+        Recombination &r = prev(it)->second;
+        Tree left = start_tree;
+        left.backward_update(r);
+        rsp.sample_recombination(r, cut_time, left, left_branch);
+    }
     while (it->first < end) {
         Recombination &r = it->second;
         rsp.sample_recombination(r, cut_time, tree, lineage_branch_before(lineage, r.pos));
         assert(r.start_time > 0);
         tree.forward_update(r);
         it++;
+    }
+    if (right_branch != Branch()) {
+        rsp.sample_recombination(it->second, cut_time, tree, lineage_branch_before(lineage, end));
     }
 }
 
@@ -617,6 +721,8 @@ void ARG::clear_remove_info() {
     removed_branches.clear();
     joining_branches.clear();
     cut_node = nullptr;
+    left_branch = Branch();
+    right_branch = Branch();
 }
 
 void ARG::index_genotype_likelihoods() {

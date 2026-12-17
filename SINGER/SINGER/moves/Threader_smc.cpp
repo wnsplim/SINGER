@@ -136,7 +136,14 @@ void Threader_smc::rethread_sample(ARG &a, Node *n) {
 void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double> cut_point) {
     cut_time = get<2>(cut_point);
     sparse = !a.augment and !no_data;
-    a.remove(cut_point);
+    log_cut = -INFINITY;
+    log_rest = -INFINITY;
+    accepted = false;
+    double lo, hi;
+    if (a.draw_ends(cut_point, lo, hi)) {
+        return;
+    }
+    a.remove(cut_point, lo, hi);
     if (a.augment) {
         a.detach_histories();
     }
@@ -148,17 +155,18 @@ void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double>
     set_check_points(a);
     Node *query = a.removed_branches.begin()->second.lower_node;
     query_leaf = query;
-    log_cut = -INFINITY;
-    log_rest = -INFINITY;
     double ar = 0;
-    if (!joins_deleted_node(a, a.removed_branches)) {
+    if (!has_gap_node(a.removed_branches, a)) {
         run_BSP(a);
-        sample_joining_branches(a);
-        find_resume_index(a);
-        run_TSP(a);
-        sample_joining_points(a);
-        if (!has_gap_node(added_branches, a) and !joins_deleted_node(a, added_branches) and !a.empties_cut_span_end_recombination(new_joining_branches, added_branches)) {
-            ar = exact_acceptance_ratio(a);
+        q_old = bsp.branch_log_q(a.joining_branches, start_index, a.coordinates);
+        if (!isinf(q_old)) {
+            sample_joining_branches(a);
+            find_resume_index(a);
+            run_TSP(a);
+            sample_joining_points(a);
+            if (!has_gap_node(added_branches, a) and !joins_deleted_node(a, added_branches) and !a.empties_cut_span_end_recombination(new_joining_branches, added_branches)) {
+                ar = exact_acceptance_ratio(a);
+            }
         }
     }
     check_ratio(ar);
@@ -992,6 +1000,12 @@ void Threader_smc::run_BSP(ARG &a) {
     pe->model = &a.model;
     pe->augment = a.augment;
     bsp.start(a.start_tree, cut_time);
+    coalescent_calculator c1(cut_time);
+    c1.extra = 1;
+    c1.start(a.start_tree);
+    if (a.left_branch != Branch()) {
+        bsp.weigh_start(c1, a.left_branch.upper_node->time);
+    }
     auto recomb_it = a.recombinations.upper_bound(start);
     auto mut_it = a.site_at(start);
     auto query_it = a.removed_branches.begin();
@@ -1072,6 +1086,9 @@ void Threader_smc::run_BSP(ARG &a) {
             bsp.transfer(r);
             bsp.step_bin.push_back(i);
             emit_flat.forward_update(r);
+            if (a.right_branch != Branch()) {
+                c1.update(r);
+            }
             stale = true;
             if (varying) {
                 tree.forward_update(r);
@@ -1116,6 +1133,9 @@ void Threader_smc::run_BSP(ARG &a) {
     bsp.step_bin.push_back(end_index);
     if (bsp.check_points.count(end) > 0) {
         bsp.sanity_check(a.recombinations[end]);
+    }
+    if (a.right_branch != Branch()) {
+        bsp.weigh_end(c1, a.rhos[end_index - 1], a.right_branch.upper_node->time);
     }
 }
 
@@ -1197,6 +1217,9 @@ void Threader_smc::run_TSP(ARG &a, map<double, Branch> &jb, bool resume) {
         tsp.cc1->start(a.start_tree);
         Branch start_branch = jb.begin()->second;
         tsp.start(start_branch, cut_time);
+        if (a.left_branch != Branch()) {
+            tsp.weigh_start(a.left_branch.upper_node->time);
+        }
         recomb_it = a.recombinations.upper_bound(start);
         join_it = jb.upper_bound(start);
         mut_it = a.site_at(start);
@@ -1287,6 +1310,9 @@ void Threader_smc::run_TSP(ARG &a, map<double, Branch> &jb, bool resume) {
     if (tsp.check_points.count(end) > 0) {
         tsp.sanity_check(a.recombinations[end]);
     }
+    if (a.right_branch != Branch()) {
+        tsp.weigh_end(a.rhos[end_index - 1], a.right_branch.upper_node->time);
+    }
 }
 
 void Threader_smc::sample_joining_branches(ARG &a) {
@@ -1336,10 +1362,30 @@ double Threader_smc::cut_ratio(ARG &a) {
     return old_length/new_length;
 }
 
+double Threader_smc::log_passed(ARG &a, ARG &full) {
+    double v = 0;
+    auto it = full.recombinations.upper_bound(a.cut_pos);
+    auto passed = [&](double x, int &n) {
+        if (a.recombinations.count(x) == 0) {
+            v += log(1 - ARG::stop_prob(n));
+        } else {
+            n++;
+        }
+    };
+    int n = 0;
+    for (auto left = prev(it); left->first > start; --left) {
+        passed(left->first, n);
+    }
+    n = 0;
+    for (; it->first < end; ++it) {
+        passed(it->first, n);
+    }
+    return v;
+}
+
 double Threader_smc::exact_acceptance_ratio(ARG &a) {
     double jac = cut_ratio(a);
     double q_new = bsp.branch_log_q(new_joining_branches, start_index, a.coordinates);
-    double q_old = bsp.branch_log_q(a.joining_branches, start_index, a.coordinates);
     double h_new = tsp.sel_log_q + tsp.time_log_q;
     if (a.joining_branches != new_joining_branches) {
         if (resume_index >= 0) {
@@ -1353,7 +1399,7 @@ double Threader_smc::exact_acceptance_ratio(ARG &a) {
     }
     double h_old = tsp.eval_joining_nodes(a.joining_branches, a.removed_branches, start_index, a.coordinates);
     check_drawn_density(q_new, h_new);
-    log_rest = log_pi_ratio(a) + (q_old - q_new) + (h_old - h_new);
+    log_rest = log_pi_ratio(a) + (log_passed(a, new_arg) - log_passed(a, old_arg)) + (q_old - q_new) + (h_old - h_new);
     log_cut = log(jac);
     return exp(log_rest + log_cut);
 }

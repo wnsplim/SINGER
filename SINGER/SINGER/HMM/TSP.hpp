@@ -211,6 +211,18 @@ public:
 
     double own_mass(double t, double lb, double ub);
 
+    static double own_mass(coalescent_calculator &c0, coalescent_calculator &c1, double t, double lb, double ub);
+
+    static double rejoin_density(coalescent_calculator &c0, coalescent_calculator &c1, double rho, double s, double t);
+
+    void weigh_start(double t);
+
+    void weigh_end(double rho, double t);
+
+    void weigh_lineage(Recombination &r);
+
+    void scale_row(vector<double> &f, const vector<double> &w);
+
     void fill_interval_time(Interval *iv);
     
     vector<double> generate_grid(double lb, double ub);

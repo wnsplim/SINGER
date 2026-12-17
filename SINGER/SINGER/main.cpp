@@ -333,6 +333,22 @@ int main(int argc, const char * argv[]) {
                 exit(1);
             }
         }
+        else if (arg == "-hmm_span") {
+            if (i + 1 >= n_args || args[i+1][0] == '-') {
+                cerr << "Error: -hmm_span flag cannot be empty. " << endl;
+                exit(1);
+            }
+            try {
+                ARG::span_hmm = stod(args[++i]);
+            } catch (const invalid_argument&) {
+                cerr << "Error: -hmm_span flag expects a number. " << endl;
+                exit(1);
+            }
+            if (!(ARG::span_hmm > 0)) {
+                cerr << "Error: -hmm_span must be above 0. " << endl;
+                exit(1);
+            }
+        }
         else if (arg == "-psmc_bins") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
                 cerr << "Error: -psmc_epsilon flag cannot be empty. " << endl;

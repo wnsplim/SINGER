@@ -278,6 +278,13 @@ double coalescent_calculator::recomb_mass(double x, int j, double d, double &m) 
     return b2;
 }
 
+double coalescent_calculator::recomb_density(double x) {
+    refresh();
+    int j = locate(x);
+    double k = kk[j] + extra, e = -expm1(-k*(x - t[j]));
+    return W[j]*(1 - e) + e/k;
+}
+
 double coalescent_calculator::find_median(double x, double y) {
     if (x == y) {
         return x;

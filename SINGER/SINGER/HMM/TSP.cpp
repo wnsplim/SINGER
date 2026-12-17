@@ -203,6 +203,7 @@ void TSP::transfer(Recombination &r, Branch &prev_branch, Branch &next_branch) {
     } else if (prev_branch == r.target_branch and next_branch == r.recombined_branch) {
         set_point_constraint(r);
     }
+    weigh_lineage(r);
     curr_intervals.clear();
     if (prev_branch == r.source_branch and next_branch == r.merging_branch) {
         double t = r.deleted_node->time;
@@ -214,11 +215,15 @@ void TSP::transfer(Recombination &r, Branch &prev_branch, Branch &next_branch) {
     } else if (prev_branch == r.target_branch and next_branch == r.recombined_branch) {
         generate_intervals(next_branch, next_branch.lower_node->time, r.start_time);
         generate_intervals(next_branch, r.start_time, next_branch.upper_node->time);
+        double join_time = r.inserted_node->time;
+        cc->update(join_time, r.deleted_node->time);
         for (int i = 0; i < curr_intervals.size(); i++) {
             if (curr_intervals[i]->lb >= r.start_time) {
-                temp[i] = 1.0;
+                double t = curr_intervals[i]->time;
+                temp[i] = cc->surv(t)/cc->surv(join_time)*exp(join_time - t);
             }
         }
+        cc->update(r.deleted_node->time, join_time);
     } else {
         generate_intervals(next_branch, next_branch.lower_node->time, max(prev_branch.lower_node->time, next_branch.lower_node->time));
         transfer_intervals(r, prev_branch, next_branch);
@@ -454,22 +459,67 @@ void TSP::fill_interval_time(Interval *iv) {
 }
 
 double TSP::own_mass(double t, double lb, double ub) {
-    lb = max(lb, cut_time);
+    return own_mass(*cc, *cc1, t, lb, ub);
+}
+
+double TSP::own_mass(coalescent_calculator &c0, coalescent_calculator &c1, double t, double lb, double ub) {
+    lb = max(lb, c0.cut_time);
     if (ub <= lb) {
         return 0;
     }
     double m = 0;
     double tb = min(ub, t);
     if (tb > lb) {
-        m += cc1->recomb_mass(t, tb) - cc1->recomb_mass(t, lb);
+        m += c1.recomb_mass(t, tb) - c1.recomb_mass(t, lb);
     }
     if (ub > t) {
-        double den = cc1->prob(t, ub);
+        double den = c1.prob(t, ub);
         if (den > 0) {
-            m += (cc1->recomb_mass(t, ub) - cc1->recomb_mass(t, t))/den*cc1->surv(t)*cc->prob(max(lb, t), ub)/cc->surv(t);
+            m += (c1.recomb_mass(t, ub) - c1.recomb_mass(t, t))/den*c1.surv(t)*c0.prob(max(lb, t), ub)/c0.surv(t);
         }
     }
     return m;
+}
+
+double TSP::rejoin_density(coalescent_calculator &c0, coalescent_calculator &c1, double rho, double s, double t) {
+    double d = s - c0.cut_time;
+    return -expm1(-rho*d)/d*(t <= s ? c1.recomb_density(t) : c1.recomb_density(s)*c0.surv(t)/c0.surv(s));
+}
+
+void TSP::scale_row(vector<double> &f, const vector<double> &w) {
+    double sum = 0;
+    for (size_t i = 0; i < w.size(); i++) {
+        f[i] *= w[i];
+        sum += f[i];
+    }
+    for (size_t i = 0; i < w.size(); i++) {
+        f[i] /= sum;
+    }
+}
+
+void TSP::weigh_start(double t) {
+    vector<double> w(curr_intervals.size());
+    for (size_t i = 0; i < w.size(); i++) {
+        w[i] = own_mass(t, curr_intervals[i]->lb, curr_intervals[i]->ub);
+    }
+    fill(forward_probs[0].begin(), forward_probs[0].end(), 1.0);
+    scale_row(forward_probs[0], w);
+}
+
+void TSP::weigh_end(double rho, double t) {
+    vector<double> w(curr_intervals.size());
+    for (size_t i = 0; i < w.size(); i++) {
+        w[i] = rejoin_density(*cc, *cc1, rho, curr_intervals[i]->time, t);
+    }
+    scale_row(forward_probs[curr_index], w);
+}
+
+void TSP::weigh_lineage(Recombination &r) {
+    vector<double> w(curr_intervals.size());
+    for (size_t i = 0; i < w.size(); i++) {
+        w[i] = exp(r.log_lineage_factor(cut_time, curr_intervals[i]->time));
+    }
+    scale_row(forward_probs[curr_index - 1], w);
 }
 
 void TSP::generate_intervals(Branch &next_branch, double lb, double ub) {

@@ -69,7 +69,11 @@ public:
     Branch search_upper_node(Node *n);
 
     Branch search_lower_node(Node *n);
-    
+
+    double log_lineage_factor(double cut_time, double t) const {
+        return -max(0.0, min(inserted_node->time, t) - max(start_time, cut_time));
+    }
+
 };
 
 #endif /* Recombination_hpp */

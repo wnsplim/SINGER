@@ -60,6 +60,8 @@ public:
 
     double recomb_mass(double x, int j, double d, double &m);
 
+    double recomb_density(double x);
+
     size_t num_times() const { return t.size(); }
 
     const vector<double> &times() const { return t; }

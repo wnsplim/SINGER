@@ -60,6 +60,7 @@ public:
     bool accepted = false;
     double log_cut = 0;
     double log_rest = 0;
+    double q_old = 0;
     Node *query_leaf = nullptr;
     Node *removed_upper = nullptr;
     Node *joined_upper = nullptr;
@@ -122,6 +123,8 @@ public:
     bool keeps_deleted_node(ARG &a);
 
     double cut_ratio(ARG &a);
+
+    double log_passed(ARG &a, ARG &full);
 
     double exact_acceptance_ratio(ARG &a);
 

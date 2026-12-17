@@ -6,6 +6,7 @@
 //
 
 #include "approx_BSP.hpp"
+#include "TSP.hpp"
 
 template <class V, class K>
 static typename V::value_type::second_type &keyed_slot(V &v, const K &key) {
@@ -120,10 +121,9 @@ void approx_BSP::start(Tree &tree, double t) {
     double lb = 0;
     double ub = 0;
     Interval_ptr new_interval = nullptr;
-    if (exact_calculator) {
-        cc = make_shared<coalescent_calculator>(cut_time);
-        cc->start(valid_branches);
-    } else {
+    cc = make_shared<coalescent_calculator>(cut_time);
+    cc->start(valid_branches);
+    if (!exact_calculator) {
         ca = make_shared<approx_coalescent_calculator>(cut_time);
         ca->start(valid_branches);
     }
@@ -198,6 +198,7 @@ void approx_BSP::transfer(Recombination &r) {
     recomb_sums.push_back(0);
     weight_sums.push_back(0);
     sanity_check(r);
+    weigh_lineage(r);
     curr_index += 1;
     n_transfer_weights = 0;
     n_transfer_intervals = 0;
@@ -211,11 +212,53 @@ void approx_BSP::transfer(Recombination &r) {
     set_dimensions();
     if (ca) {
         ca->update(r);
-    } else {
-        cc->update(r);
     }
+    cc->update(r);
     compute_interval_info();
     keyed_slot(state_spaces, curr_index) = curr_intervals;
+}
+
+void approx_BSP::scale_row(int x, const vector<double> &w) {
+    double *f = row(x);
+    double sum = 0;
+    for (int i = 0; i < dim; i++) {
+        f[i] *= w[i];
+        sum += f[i];
+    }
+    for (int i = 0; i < dim; i++) {
+        f[i] /= sum;
+    }
+}
+
+void approx_BSP::weigh_start(coalescent_calculator &c1, double t) {
+    vector<double> w(dim);
+    for (int i = 0; i < dim; i++) {
+        w[i] = TSP::own_mass(*cc, c1, t, curr_intervals[i]->lb, curr_intervals[i]->ub);
+    }
+    fill(row(0), row(0) + dim, 1.0);
+    scale_row(0, w);
+}
+
+void approx_BSP::weigh_end(coalescent_calculator &c1, double rho, double t) {
+    vector<double> w(dim);
+    for (int i = 0; i < dim; i++) {
+        w[i] = TSP::rejoin_density(*cc, c1, rho, time_points[i], t);
+    }
+    scale_row(curr_index, w);
+}
+
+void approx_BSP::weigh_lineage(Recombination &r) {
+    vector<double> w(dim);
+    for (int i = 0; i < dim; i++) {
+        w[i] = exp(r.log_lineage_factor(cut_time, time_points[i]));
+    }
+    scale_row(curr_index, w);
+}
+
+double approx_BSP::landing_weight(Recombination &r, int i) {
+    double lb = max(cut_time, r.start_time);
+    double t = find_median(lb, r.recombined_branch.upper_node->time);
+    return exp(-(t - lb) - r.log_lineage_factor(cut_time, time_points[i]));
 }
 
 double approx_BSP::get_recomb_prob(double rho, double t) {
@@ -832,8 +875,10 @@ void approx_BSP::process_target_interval(Recombination &r, int i) {
     double join_time = r.inserted_node->time;
     Interval_info next_interval;
     if (prev_interval->lb == prev_interval->ub and prev_interval->lb == join_time) {
-        next_interval = Interval_info(r.recombined_branch, max(cut_time, r.start_time), r.recombined_branch.upper_node->time);
-        transfer_helper(next_interval, prev_interval, p);
+        double a = max(cut_time, r.start_time);
+        double held = cc->rel_prob(a, join_time)*cc->surv(a)/cc->surv(join_time);
+        next_interval = Interval_info(r.recombined_branch, a, r.recombined_branch.upper_node->time);
+        transfer_helper(next_interval, prev_interval, held*p*landing_weight(r, i));
     } else if (prev_interval->lb >= join_time) {
         next_interval = Interval_info(r.upper_transfer_branch, prev_interval->lb, prev_interval->ub);
         transfer_helper(next_interval, prev_interval, p);
@@ -851,15 +896,19 @@ void approx_BSP::process_target_interval(Recombination &r, int i) {
         } else {
             w1 = w1/(w1 + w2);
             w2 = 1 - w1;
-            w1 *= 1 - w0;
-            w2 *= 1 - w0;
+            if (w0 < 1) {
+                w0 = w0/(1 - w0);
+            } else {
+                w1 = 0;
+                w2 = 0;
+            }
         }
         next_interval = Interval_info(r.lower_transfer_branch, prev_interval->lb, join_time);
         transfer_helper(next_interval, prev_interval, w1*p);
         next_interval = Interval_info(r.upper_transfer_branch, join_time, prev_interval->ub);
         transfer_helper(next_interval, prev_interval, w2*p);
         next_interval = Interval_info(r.recombined_branch, max(r.start_time, cut_time), r.recombined_branch.upper_node->time);
-        transfer_helper(next_interval, prev_interval, w0*p);
+        transfer_helper(next_interval, prev_interval, w0*p*landing_weight(r, i));
     }
 }
 

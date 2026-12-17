@@ -119,6 +119,16 @@ public:
 
     void transfer(Recombination &r);
 
+    void scale_row(int x, const vector<double> &w);
+
+    void weigh_start(coalescent_calculator &c1, double t);
+
+    void weigh_end(coalescent_calculator &c1, double rho, double t);
+
+    void weigh_lineage(Recombination &r);
+
+    double landing_weight(Recombination &r, int i);
+
     double get_recomb_prob(double rho, double t);
     
     void null_emit(double theta, Node *query_node);

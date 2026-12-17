@@ -268,6 +268,9 @@ public:
     double cut_pos = 0;
     Tree cut_tree;
     Tree start_tree;
+    Branch left_branch;
+    Branch right_branch;
+    static double span_hmm;
 
     ARG();
     
@@ -305,7 +308,15 @@ public:
     
     Node *get_query_node_at(double x);
 
-    void remove(tuple<double, Branch, double> cut_point);
+    static double stop_prob(int n);
+
+    bool draw_ends(const tuple<double, Branch, double> &cut_point, double &lo, double &hi);
+
+    void remove(tuple<double, Branch, double> cut_point, double lo = -1, double hi = INT_MAX);
+
+    void write_left_end(const Branch &join);
+
+    void write_right_end(const Branch &join);
 
     void add(map<double, Branch> &new_joining_branches, map<double, Branch> &added_branches);
 
