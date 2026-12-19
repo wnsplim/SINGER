@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include "Branch.hpp"
+#include "Demography.hpp"
 
 class Recombination {
     
@@ -71,7 +72,8 @@ public:
     Branch search_lower_node(Node *n);
 
     double log_lineage_factor(double cut_time, double t) const {
-        return -max(0.0, min(inserted_node->time, t) - max(start_time, cut_time));
+        double hi = min(inserted_node->time, t), lo = max(start_time, cut_time);
+        return hi > lo ? -(demography.integral(hi) - demography.integral(lo)) : -0.0;
     }
 
 };

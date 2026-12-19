@@ -13,6 +13,8 @@
 #include <cstring>
 #include <mutex>
 #include <condition_variable>
+#include <fcntl.h>
+#include <unistd.h>
 
 double ARG::span_hmm = 10;
 
@@ -511,9 +513,33 @@ void ARG::write_coordinates(string filename) {
     return;
 }
 
-template <class T> static void put(ofstream &f, T x) {
-    f.write(reinterpret_cast<const char *>(&x), sizeof(T));
-}
+struct Offset_writer {
+    int fd;
+    off_t at;
+    vector<char> chunk = {};
+
+    void flush() {
+        if (pwrite(fd, chunk.data(), chunk.size(), at) != (ssize_t) chunk.size()) {
+            cerr << "Error: cannot write the sample file" << endl;
+            exit(1);
+        }
+        at += chunk.size();
+        chunk.clear();
+    }
+
+    void seek(size_t x) {
+        flush();
+        at = (off_t) x;
+    }
+
+    template <class T> void put(T x) {
+        const char *b = reinterpret_cast<const char *>(&x);
+        chunk.insert(chunk.end(), b, b + sizeof(T));
+        if (chunk.size() >= (1 << 16)) {
+            flush();
+        }
+    }
+};
 
 template <class T> static T get(ifstream &f) {
     T x;
@@ -3213,6 +3239,7 @@ double ARG::corrected_smc_prior(map<double, Branch> &joining, map<double, Branch
         if (coordinates[i+1] == x) {
             log_likelihood += log(rho);
             log_likelihood += (rec->start_time > 0) ? rsp.log_start_density(*rec) : rsp.log_start_marginal(*rec, cut_time, lineage_branch_before(lineage, rec->pos));
+            log_likelihood += demography.log_rate(rec->inserted_node->time);
             tree.forward_update(*rec);
             rsp.update_tree(*rec);
             updated = true;
@@ -3568,26 +3595,32 @@ void ARG::write_sample(string filename, const vector<Cell_row> &cells, const vec
     auto key_less = [](const Key &a, const Key &b) { return make_pair(get<0>(a), get<1>(a)) < make_pair(get<0>(b), get<1>(b)); };
     int K = (int) node_list.size();
     vector<vector<Key>> buckets(threads);
-    vector<Key> order;
+    size_t total = 0;
     for (int i = 0; i < (int) rows.size(); i++) {
         if (get<0>(rows[i]) >= 0) {
-            order.push_back({get<1>(rows[i]), get<2>(rows[i]), i});
-            buckets[owner(get<1>(rows[i]), K)].push_back(order.back());
+            buckets[owner(get<1>(rows[i]), K)].push_back({get<1>(rows[i]), get<2>(rows[i]), i});
+            total++;
         }
     }
     parallel(threads, [&](int, int b) { sort(buckets[b].begin(), buckets[b].end(), key_less); });
     bool tie = false;
-    vector<Key> sorted;
+    vector<Key> order;
+    order.reserve(total);
     for (auto &v : buckets) {
-        for (size_t j = 0; j < v.size(); j++) {
-            tie = tie or (!sorted.empty() and !key_less(sorted.back(), v[j]));
-            sorted.push_back(v[j]);
+        for (const Key &k : v) {
+            tie = tie or (!order.empty() and !key_less(order.back(), k));
+            order.push_back(k);
         }
+        vector<Key>().swap(v);
     }
     if (tie) {
+        order.clear();
+        for (int i = 0; i < (int) rows.size(); i++) {
+            if (get<0>(rows[i]) >= 0) {
+                order.push_back({get<1>(rows[i]), get<2>(rows[i]), i});
+            }
+        }
         sort(order.begin(), order.end(), key_less);
-    } else {
-        order.swap(sorted);
     }
     vector<vector<pair<double, double>>> table_rates(threads), bin_rates(threads);
     parallel(threads, [&](int, int b) {
@@ -3613,33 +3646,29 @@ void ARG::write_sample(string filename, const vector<Cell_row> &cells, const vec
     vector<double> values = model.values();
     size_t at_nodes = 7*8 + 4*parents.size(), at_rescaled = at_nodes + 8*nodes.size(), at_records = at_rescaled + 8*rescaled.size();
     size_t at_draws = at_records + 24*records.size() + 8, at_order = at_draws + 26*m + 8, at_rest = at_order + 16*order.size();
-    vector<char> buffer(at_rest + 8 + 18*cells.size() + 8 + 8*values.size() + 8 + 16*rates.size());
-    auto put_at = [](char *&p, auto x) {
-        memcpy(p, &x, sizeof(x));
-        p += sizeof(x);
-    };
-    char *p = buffer.data();
+    int fd = open(filename.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    Offset_writer f = {fd, 0};
     for (int64_t h : {(int64_t) sample_nodes.size(), (int64_t) first.size(), (int64_t) nodes.size(), (int64_t) (nodes.size() - first.size()), (int64_t) !rescaled.empty(), (int64_t) 1}) {
-        put_at(p, h);
+        f.put(h);
     }
-    put_at(p, sequence_length);
+    f.put(sequence_length);
     for (int32_t x : parents) {
-        put_at(p, x);
+        f.put(x);
     }
-    p = buffer.data() + at_draws - 8;
-    put_at(p, m);
-    p = buffer.data() + at_order - 8;
-    put_at(p, (int64_t) order.size());
+    f.seek(at_draws - 8);
+    f.put(m);
+    f.seek(at_order - 8);
+    f.put((int64_t) order.size());
     parallel(threads, [&](int, int b) {
-        char *q = buffer.data() + at_nodes + 8*(nodes.size()*b/threads);
+        Offset_writer q = {fd, (off_t) (at_nodes + 8*(nodes.size()*b/threads))};
         for (size_t i = nodes.size()*b/threads; i < nodes.size()*(b + 1)/threads; i++) {
-            put_at(q, (nodes[i]->time + time_offset)*Ne);
+            q.put((nodes[i]->time + time_offset)*Ne);
         }
-        q = buffer.data() + at_rescaled + 8*(rescaled.size()*b/threads);
+        q.seek(at_rescaled + 8*(rescaled.size()*b/threads));
         for (size_t i = rescaled.size()*b/threads; i < rescaled.size()*(b + 1)/threads; i++) {
-            put_at(q, (rescaled[i] + time_offset)*Ne);
+            q.put((rescaled[i] + time_offset)*Ne);
         }
-        q = buffer.data() + at_records + 24*(records.size()*b/threads);
+        q.seek(at_records + 24*(records.size()*b/threads));
         for (size_t i = records.size()*b/threads; i < records.size()*(b + 1)/threads; i++) {
             const Recombination &r = records[i]->second;
             Node *s = r.source_branch.lower_node, *g = nullptr;
@@ -3648,47 +3677,49 @@ void ARG::write_sample(string filename, const vector<Cell_row> &cells, const vec
                     g = e.lower_node;
                 }
             }
-            put_at(q, records[i]->first);
-            put_at(q, (int32_t) s->index);
-            put_at(q, Ne*(r.start_time + time_offset));
-            put_at(q, (int32_t) g->index);
+            q.put(records[i]->first);
+            q.put((int32_t) s->index);
+            q.put(Ne*(r.start_time + time_offset));
+            q.put((int32_t) g->index);
         }
-        q = buffer.data() + at_draws + 26*before[sites.size()*b/threads];
+        q.seek(at_draws + 26*before[sites.size()*b/threads]);
         for (size_t i = sites.size()*b/threads; i < sites.size()*(b + 1)/threads; i++) {
             for (auto &r : sites[i]->second) {
-                put_at(q, sites[i]->first);
-                put_at(q, (int32_t) r.branch.lower_node->index);
-                put_at(q, (int32_t) r.branch.upper_node->index);
-                put_at(q, (int8_t) r.state);
-                put_at(q, (int8_t) r.informed);
-                put_at(q, (r.time + time_offset)*Ne);
+                q.put(sites[i]->first);
+                q.put((int32_t) r.branch.lower_node->index);
+                q.put((int32_t) r.branch.upper_node->index);
+                q.put((int8_t) r.state);
+                q.put((int8_t) r.informed);
+                q.put((r.time + time_offset)*Ne);
             }
         }
-        q = buffer.data() + at_order + 16*(order.size()*b/threads);
+        q.seek(at_order + 16*(order.size()*b/threads));
         for (size_t i = order.size()*b/threads; i < order.size()*(b + 1)/threads; i++) {
-            put_at(q, expected[get<2>(order[i])]);
-            put_at(q, informed_bases[get<2>(order[i])]);
+            q.put(expected[get<2>(order[i])]);
+            q.put(informed_bases[get<2>(order[i])]);
         }
+        q.flush();
     });
-    p = buffer.data() + at_rest;
-    put_at(p, (int64_t) cells.size());
+    f.seek(at_rest);
+    f.put((int64_t) cells.size());
     for (const Cell_row &r : cells) {
-        put_at(p, r.pos);
+        f.put(r.pos);
         for (int h = 0; h < 2; h++) {
-            put_at(p, (int32_t) r.leaf[h]);
-            put_at(p, (int8_t) r.state[h]);
+            f.put((int32_t) r.leaf[h]);
+            f.put((int8_t) r.state[h]);
         }
     }
-    put_at(p, (int64_t) values.size());
+    f.put((int64_t) values.size());
     for (double x : values) {
-        put_at(p, x);
+        f.put(x);
     }
-    put_at(p, (int64_t) rates.size());
+    f.put((int64_t) rates.size());
     for (auto &[x, rate] : rates) {
-        put_at(p, x);
-        put_at(p, rate);
+        f.put(x);
+        f.put(rate);
     }
-    ofstream(filename, ios::binary).write(buffer.data(), (streamsize) buffer.size());
+    f.flush();
+    close(fd);
 }
 
 void ARG::read_nodes(const vector<double> &times) {

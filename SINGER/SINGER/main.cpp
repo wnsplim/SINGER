@@ -28,6 +28,45 @@ static bool parse_rate(const string &value, double &rate) {
     return false;
 }
 
+static void read_demography(const string &filename, vector<double> &starts, vector<double> &sizes) {
+    ifstream fin(filename);
+    if (!fin.good()) {
+        cerr << "Error: -Ne is neither a number nor a file that can be opened: " << filename << endl;
+        exit(1);
+    }
+    vector<double> v;
+    string word;
+    while (fin >> word) {
+        double x;
+        if (!parse_rate(word, x)) {
+            cerr << "Error: the -Ne file " << filename << " holds a value that is not a number: " << word << endl;
+            exit(1);
+        }
+        v.push_back(x);
+    }
+    if (v.empty() or v.size() % 3 != 0) {
+        cerr << "Error: every line of the -Ne file " << filename << " must be 'start end size'. " << endl;
+        exit(1);
+    }
+    for (size_t i = 0; i < v.size(); i += 3) {
+        double start = v[i], end = v[i + 1], size = v[i + 2];
+        if (start != (i == 0 ? 0 : v[i - 2])) {
+            cerr << "Error: in the -Ne file " << filename << ", the first epoch must start at 0 and each epoch must start where the previous one ends. " << endl;
+            exit(1);
+        }
+        if (!(end > start) or !(size > 0) or isinf(size)) {
+            cerr << "Error: the -Ne file " << filename << " has an epoch " << start << " " << end << " " << size << " with an end not above its start or a size that is not a positive number. " << endl;
+            exit(1);
+        }
+        starts.push_back(start);
+        sizes.push_back(size);
+    }
+    if (!isinf(v[v.size() - 2])) {
+        cerr << "Error: the last epoch of the -Ne file " << filename << " must end at inf. " << endl;
+        exit(1);
+    }
+}
+
 #ifdef __linux__
 static cpu_set_t cpu_list(const string &path) {
     ifstream f(path);
@@ -188,6 +227,7 @@ int main(int argc, const char * argv[]) {
     bool no_data = false;
     bool log_moves = false;
     string tip_ages_file = "";
+    string Ne_value = "";
     string mask_file = "";
     string mask_p_file = "";
     string chrom_n = "";
@@ -369,12 +409,7 @@ int main(int argc, const char * argv[]) {
                 cerr << "Error: -Ne flag cannot be empty. " << endl;
                 exit(1);
             }
-            try {
-                Ne = stod(args[++i]);
-            } catch (const invalid_argument&) {
-                cerr << "Error: -Ne flag expects a number. " << endl;
-                exit(1);
-            }
+            Ne_value = args[++i];
         }
         else if (arg == "-r") {
             if (i + 1 >= n_args || args[i+1][0] == '-') {
@@ -693,6 +728,11 @@ int main(int argc, const char * argv[]) {
         r_value = m_value;
     }
     bool r_is_rate = parse_rate(r_value, r);
+    vector<double> epoch_starts, epoch_sizes;
+    if (Ne_value.size() > 0 and !parse_rate(Ne_value, Ne)) {
+        read_demography(Ne_value, epoch_starts, epoch_sizes);
+        Ne = epoch_sizes[0];
+    }
     if (Ne < 0) {
         cerr << "-Ne flag missing or invalid value. " << endl;
         exit(1);
@@ -786,6 +826,12 @@ int main(int argc, const char * argv[]) {
     sampler.round_updates = thin_log > 0 ? thin_log : max(1, (int) round(spacing/100.0));
     sampler.threads = keep_to_one_node(threads);
     sampler.Ne = ploidy*Ne;
+    if (epoch_starts.size() > 1) {
+        for (double &x : epoch_starts) {
+            x /= sampler.Ne;
+        }
+        demography.set(epoch_starts, epoch_sizes);
+    }
     sampler.recomb_rate = r*sampler.Ne;
     sampler.mut_rate = m*sampler.Ne;
     if (!r_is_rate) {

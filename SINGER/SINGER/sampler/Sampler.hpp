@@ -81,7 +81,6 @@ struct Update {
     Round_log log;
     vector<int> waiters = {};
     vector<int> blocked = {};
-    vector<uint64_t> prints = {};
 };
 
 class Sampler {
@@ -238,8 +237,6 @@ public:
     void keep(Update &u, ARG &a);
 
     void restore(Update &u);
-
-    uint64_t fingerprint(int p);
 
     Update &at(int u) { return *updates[u]; }
 

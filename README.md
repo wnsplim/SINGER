@@ -52,7 +52,7 @@ The optional flags include:
 
 |flag|required?|details|  
 |-------------------|-----|---|  
-|**-Ne**|optional|effective population size: the diploid Ne under -ploidy 2, the haploid population size N under -ploidy 1. Without it `singer_master` estimates Ne from the diversity|
+|**-Ne**|optional|effective population size: the diploid Ne under -ploidy 2, the haploid population size N under -ploidy 1, or a file of the population size through time, see [Population size history](#population-size-history). Without it `singer_master` estimates Ne from the diversity|
 |**-ploidy**|optional|1 or 2, the ploidy of every sample in the input file (default 2).|
 |**-r**|optional|per base pair per generation recombination rate: a number, or the name of a rate map file. If `-m` is a number, the default is the value of `-m`. If `-m` is a rate map file, `-r` is required|
 |**-n**|optional|the number of posterior samples, default at 100|
@@ -104,6 +104,18 @@ A rate map file has one segment on each line, with three numbers: the left posit
 2500000 5000000 1.5e-8
 ```
 
+### Population size history
+
+`-Ne` can also take a file of the population size through time. Each line corresponds to one epoch: its start and end in generations before present, and the population size, which is the diploid Ne under -ploidy 2 and the haploid population size N under -ploidy 1. The last epoch ends at `inf`. For example one can write:
+
+```
+0 500 10000
+500 2000 1000
+2000 inf 20000
+```
+
+`singer_master` also takes a [Demes](https://popsim-consortium.github.io/demes-spec-docs/) format with a single deme (which requires the Python package `demes`). A population size trajectory is written as piecewise constant steps, to `prefix_of_output_file_Ne.txt`, and is fed to the binary.
+
 
 ### Heterochronous samples (ancient DNA)
 
@@ -123,14 +135,14 @@ tsk_2    8000
 
 ### Running SINGER for a long chromosome
 
-Often one would like to run the ARG inference method for the entire chromosome (or even the entire genome). By default, a single SINGER run covers the entire region. Give the number of cores with `-num_cores`:
+Often one would like to run the ARG inference method for the entire chromosome (or even the entire genome). By default, a single SINGER run covers the entire region, and updates the ARG using parallel updates when given multiple cores. Give the number of cores with `-num_cores`:
 
 ```
 path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file
 -start 0 -end 50e6 -num_cores 32
 ```
 
-A single SINGER run can utilize at most the cores of one processor socket, as it runs slower across sockets. To use more cores, cut the region into blocks with `-blocks`, which takes the block length in Mb. `singer_master` runs SINGER on each block and runs several blocks at the same time, and the blocks share the cores. Note that ARG is then cut at the block borders. A last block shorter than 30% of the block length will be merged with the nearest block:
+A single SINGER run can utilize at most the cores of one processor socket, as it runs slower across sockets. Depending on the dataset, using further cores across processors could speed things up. To use more cores, cut the sequence into blocks with `-blocks`, which takes the block length in Mb. `singer_master` runs SINGER on each block and runs several blocks at the same time, where cores are distributed to each block appropriately. Note that this introduces artifical cut of ARG at the block borders. A last block shorter than 30% of the block length will be merged with the nearest block:
 
 ```
 path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file

@@ -271,6 +271,46 @@ def compute_Ne(vcf_prefix, blocks, m, ploidy, model, ages=None, g=None, mask_n=N
     print(f"Estimated Ne: {Ne:.1f}")
     return Ne
 
+def demes_to_map(demes_file, out_file):
+    try:
+        import demes
+    except ImportError:
+        sys.exit("Error: reading a Demes file needs the Python package demes (pip install demes).")
+    graph = demes.load(demes_file).in_generations()
+    if len(graph.demes) != 1 or graph.migrations or graph.pulses:
+        sys.exit(f"Error: {demes_file} must hold one deme with no migrations and no pulses.")
+    deme = graph.demes[0]
+    if deme.epochs[-1].end_time != 0:
+        sys.exit(f"Error: the last epoch of {demes_file} must end at time 0.")
+    x16, w16 = np.polynomial.legendre.leggauss(16)
+    rows = []
+    for e in reversed(deme.epochs):
+        if e.start_size == e.end_size:
+            rows.append((e.end_time, e.start_time, e.start_size))
+            continue
+        steps = math.ceil(abs(math.log(e.start_size/e.end_size))/math.log(1.01))
+        growing = e.end_size > e.start_size
+
+        def time_of(n):
+            lo, hi = e.end_time, e.start_time
+            for _ in range(100):
+                mid = 0.5*(lo + hi)
+                if (deme.size_at(mid) > n) == growing:
+                    lo = mid
+                else:
+                    hi = mid
+            return 0.5*(lo + hi)
+
+        cuts = [e.end_time] + [time_of(e.end_size*(e.start_size/e.end_size)**(i/steps)) for i in range(1, steps)] + [e.start_time]
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            inverse = 0.5*(b - a)*sum(w/deme.size_at(a + 0.5*(b - a)*(x + 1)) for x, w in zip(x16, w16))
+            rows.append((a, b, (b - a)/inverse))
+    with open(out_file, "w") as f:
+        for a, b, n in rows:
+            f.write(f"{a} {'inf' if math.isinf(b) else b} {n}\n")
+    print(f"-Ne: {demes_file} written to {out_file} as {len(rows)} constant epochs.")
+    return out_file
+
 def tip_flags(tip_ages, g):
     if tip_ages is None:
         return ""
@@ -332,7 +372,15 @@ def terminate(running):
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
 
-def run_blocks(jobs, num_cores):
+def run_blocks(jobs, num_cores, lengths):
+    shares = {}
+    if len(jobs) < num_cores:
+        rest = num_cores - len(jobs)
+        raw = [rest*l/sum(lengths) for l in lengths]
+        extra = [int(x) for x in raw]
+        for i in sorted(range(len(jobs)), key=lambda i: extra[i] - raw[i])[:rest - sum(extra)]:
+            extra[i] += 1
+        shares = {job[1]: 1 + e for job, e in zip(jobs, extra)}
     parent = os.getpid()
     prctl = ctypes.CDLL(None).prctl if sys.platform.startswith("linux") else None
 
@@ -348,7 +396,7 @@ def run_blocks(jobs, num_cores):
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, stop)
     todo = {}
-    for chain, output, cmd, log in jobs:
+    for (chain, output, cmd, log), length in sorted(zip(jobs, lengths), key=lambda x: -x[1]):
         todo.setdefault(chain, []).append((output, cmd, log))
     active = {c: 0 for c in todo}
     started = {c: 0 for c in todo}
@@ -359,7 +407,7 @@ def run_blocks(jobs, num_cores):
             while len(running) < num_cores and any(todo.values()):
                 chain = min((c for c in todo if todo[c]), key=lambda c: (active[c], started[c], c))
                 output, cmd, log = todo[chain].pop(0)
-                share = (num_cores + sum(started.values())) // len(jobs)
+                share = shares.get(output, 1)
                 if share > 1:
                     cmd += f" -num_cores {share}"
                 print(cmd, flush=True)
@@ -387,7 +435,7 @@ def run_blocks(jobs, num_cores):
 def main():
     parser = argparse.ArgumentParser(description='Sample and infer ARG from genetic variation data')
 
-    parser.add_argument('-Ne', type=float, default=-1, help='Effective population size. Default: estimated.')
+    parser.add_argument('-Ne', type=str, help='Effective population size: a number, a file of "start end size" lines in generations, or a Demes model (.yaml, .yml or .json) with one deme. Default: estimated.')
     parser.add_argument('-m', type=str, required=True, help='Mutation rate or rate map file.')
     parser.add_argument('-r', type=str, help='Recombination rate or rate map file. Default: -m.')
     parser.add_argument('-input', type=str, help='Input file: .vcf, .vcf.gz, .bcf, or an alignment (FASTA, PHYLIP, NEXUS).')
@@ -421,7 +469,7 @@ def main():
     parser.add_argument('-scaling_rep', type=int, help='ARG rescaling rounds. Default: 1.')
     parser.add_argument('-scaling_bin', type=int, help='Time bins for rescaling. Default: 100.')
     parser.add_argument('-blocks', type=str, help='Block length in Mb, or a file of blocks with one "left right" per line.')
-    parser.add_argument('-num_cores', type=int, default=1, help='Number of cores, shared equally among the chains and their blocks. Default: 1.')
+    parser.add_argument('-num_cores', type=int, default=1, help='Number of cores, shared among the chains and their blocks in proportion to block length. Default: 1.')
     parser.add_argument('-parallel_chains', type=int, default=1, help='Number of independent chains, each with its own seed and initial ARG. Default: 1.')
     parser.add_argument('-convert_step', type=int, default=0, help='Convert every k-th sample to .trees at the end. Default: 0.')
 
@@ -502,6 +550,11 @@ def main():
         tips += f" -genotype_calls {args.genotype_calls}"
     if args.penalty is not None:
         tips += f" -penalty {args.penalty}"
+    if args.Ne is not None:
+        if is_number(args.Ne):
+            args.Ne = float(args.Ne)
+        elif os.path.splitext(args.Ne)[1].lower() in ('.yaml', '.yml', '.json'):
+            args.Ne = demes_to_map(args.Ne, f"{args.output}_Ne.txt")
     ages = read_tip_ages(args.tip_ages, args.input, args.ploidy) if args.tip_ages else None
     if args.blocks is not None and is_number(args.blocks) and float(args.blocks) <= 0:
         parser.error("-blocks must be above 0")
@@ -542,11 +595,11 @@ def main():
     m = float(args.m) if is_number(args.m) else compute_average_rate(args.m, blocks)
     if m == 0:
         parser.error("The mutation rate is set to 0")
-    if args.Ne < 0:
+    if args.Ne is None:
         args.Ne = compute_Ne(args.input, blocks, m, args.ploidy, args.model, ages, args.g, args.mask_n, args.mask_p, args.chrom, args.chrom_n, args.chrom_p)
     scaling = (f" -burnin {args.burnin}" if args.burnin is not None else "") + (f" -thin_log {args.thin_log}" if args.thin_log is not None else "") + (f" -thin_log_pos {args.thin_log_pos}" if args.thin_log_pos is not None else "") +(f" -scaling_rep {args.scaling_rep}" if args.scaling_rep is not None else "") + (f" -scaling_bin {args.scaling_bin}" if args.scaling_bin is not None else "")
     run_blocks([(chain, output, singer_command(args.Ne, args.m, args.r, left, right, args.input, output, args.n, args.thin, polar, args.ploidy, seed, tips, args.resume, scaling), log)
-                for (left, right), (chain, output, seed, log) in zip(blocks * chains, outputs)], args.num_cores)
+                for (left, right), (chain, output, seed, log) in zip(blocks * chains, outputs)], args.num_cores, [right - left for left, right in blocks * chains])
     if args.convert_step:
         import convert_to_tskit
         for prefix in prefixes:

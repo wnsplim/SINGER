@@ -15,6 +15,7 @@
 #include "Branch.hpp"
 #include "Tree.hpp"
 #include "Recombination.hpp"
+#include "Demography.hpp"
 
 class RSP_smc {
     
@@ -43,7 +44,8 @@ public:
 private:
 
     vector<double> level_times = {};
-    vector<double> level_rates = {};
+    vector<double> level_counts = {};
+    vector<double> level_g = {};
     vector<double> level_lambda = {};
 
     void set_levels();
@@ -59,6 +61,8 @@ private:
     vector<int> levels = {};
     vector<double> a_sum = {}, e_sum = {}, eg_sum = {}, g_tail = {}, e_lev = {}, g_lev = {};
     int stale = 0;
+
+    double level_mass(int j, double a, double b, double lam_hi, double extra);
 
     double exp_lambda_integral(double lo, double hi);
 

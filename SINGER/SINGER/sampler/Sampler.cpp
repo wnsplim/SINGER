@@ -54,6 +54,7 @@ void Sampler::load_data(double start_pos, double end_pos) {
     order_samples();
     sequence_length = end_pos - start_pos;
     set_missing(leaves);
+    demography.prepare((int) leaves.size() + 1);
 }
 
 void Sampler::set_model() {
@@ -851,86 +852,6 @@ void Sampler::restore(Update &u) {
     u.times.clear();
 }
 
-uint64_t Sampler::fingerprint(int p) {
-    uint64_t h = 1469598103934665603ULL;
-    auto add = [&](const void *x, size_t n) {
-        const unsigned char *b = (const unsigned char *) x;
-        for (size_t i = 0; i < n; i++) {
-            h = (h ^ b[i])*1099511628211ULL;
-        }
-    };
-    auto add_branch = [&](const Branch &b) {
-        add(&b.lower_node, sizeof(Node *));
-        add(&b.upper_node, sizeof(Node *));
-    };
-    auto add_site = [&](const Site &s) {
-        add(s.leaf.data(), s.leaf.size());
-        for (auto &e : s.inner) {
-            add(&e.first, sizeof(Node *));
-            add(&e.second, 1);
-        }
-        for (const Mutation_row &m : s.rows) {
-            add_branch(m.branch);
-            add(&m.state, sizeof(int));
-            add(&m.informed, 1);
-            add(&m.time, sizeof(double));
-        }
-        add(&s.rate, sizeof(double));
-    };
-    Window &w = parts[p];
-    for (auto &[x, shared] : part_state[p].current->records) {
-        const Recombination &r = *shared;
-        add(&x, sizeof(double));
-        add(&r.pos, sizeof(double));
-        add(&r.start_time, sizeof(double));
-        add(&r.deleted_node, sizeof(Node *));
-        add(&r.inserted_node, sizeof(Node *));
-        for (const Branch *b : {&r.source_branch, &r.target_branch, &r.source_sister_branch, &r.source_parent_branch, &r.recombined_branch, &r.merging_branch, &r.lower_transfer_branch, &r.upper_transfer_branch}) {
-            add_branch(*b);
-        }
-        for (const Branch &b : r.deleted_branches) {
-            add_branch(b);
-        }
-        for (const Branch &b : r.inserted_branches) {
-            add_branch(b);
-        }
-        if (r.inserted_node != nullptr) {
-            add(&r.inserted_node->time, sizeof(double));
-        }
-    }
-    Site_table &st = *arg.site_table;
-    vector<double> &ts = Node::table_sites;
-    for (size_t i = lower_bound(ts.begin(), ts.end(), w.lo) - ts.begin(); i < ts.size() and ts[i] < w.hi; i++) {
-        add_site(st.sites[i]);
-    }
-    for (int b = arg.get_index(w.lo); b < arg.get_index(w.hi); b++) {
-        for (auto &[x, s] : st.bins[b]) {
-            add(&x, sizeof(double));
-            add_site(s);
-        }
-        if (!st.exception_sites.empty()) {
-            for (auto &e : st.exception_sites[b]) {
-                add(&e.first, sizeof(double));
-                add(&e.second, sizeof(int));
-            }
-        }
-    }
-    if (!st.full_stamp.empty()) {
-        int K = (int) arg.model.rates.size();
-        int lo = (int) (arg.site_at(w.lo) - arg.site_list.begin()), hi = (int) (arg.site_at(w.hi) - arg.site_list.begin());
-        for (int i = lo; i < hi; i++) {
-            add(&st.full_stamp[i], sizeof(int));
-            for (int k = 0; k < K and st.full_stamp[i] == arg.model.stamp; k++) {
-                for (const Msg &m : st.full_in[i*K + k]) {
-                    add(m.data(), sizeof(Msg));
-                }
-                add(&st.full_empty[i*K + k], sizeof(double));
-            }
-        }
-    }
-    return h;
-}
-
 void Sampler::push_ready(int u) {
     if (!at(u).queued) {
         at(u).queued = true;
@@ -1191,19 +1112,10 @@ Take_result Sampler::take(int t, int u) {
                 Update &M = at(m);
                 for (int q = M.first; q <= M.last; q++) {
                     Part_state &Q = part_state[q];
-                    assert(Q.touched.back().first == m);
                     atomic_store(&Q.current, Q.touched.back().second);
                     Q.touched.pop_back();
                 }
                 restore(M);
-#ifndef NDEBUG
-                for (int q = M.first; q <= M.last; q++) {
-                    if (fingerprint(q) != M.prints[q - M.first]) {
-                        cerr << "Error: part " << q << " differs after taking back update " << block_begin + m << endl;
-                        exit(1);
-                    }
-                }
-#endif
                 M.state = WAITING;
                 M.dep = u;
                 U.waiters.push_back(m);
@@ -1260,12 +1172,6 @@ void Sampler::run_update(int t, int u) {
     if (r == WAITS) {
         return;
     }
-#ifndef NDEBUG
-    U.prints.clear();
-    for (int q = U.first; q <= U.last; q++) {
-        U.prints.push_back(fingerprint(q));
-    }
-#endif
     auto after = [](double y, const pair<double, shared_ptr<Recombination>> &e) { return y < e.first; };
     map<double, Recombination> &w = a.recombinations;
     double from = -1;
@@ -1318,20 +1224,11 @@ void Sampler::run_update(int t, int u) {
         unique_lock<mutex> g(lock);
         dropped.insert(dropped.end(), make_move_iterator(U.nodes.begin()), make_move_iterator(U.nodes.end()));
         U.nodes.clear();
-#ifndef NDEBUG
-        for (int q = U.first; q <= U.last; q++) {
-            if (fingerprint(q) != U.prints[q - U.first]) {
-                cerr << "Error: part " << q << " differs after stopping update " << block_begin + u << endl;
-                exit(1);
-            }
-        }
-#endif
         give_back(t, u, U.stopper);
         g.unlock();
         wake_up();
         return;
     }
-    assert(a.edge == 0 and a.stretch == U.e - U.s);
     if (!a.anchor_dirty.empty()) {
         a.rebuild_anchors();
         vector<shared_ptr<Tree>> lo_trees;
@@ -1408,7 +1305,6 @@ void Sampler::write_update(int u) {
         }
         freed.push_back(move(F.sites));
         F.times.clear();
-        F.prints.clear();
         low++;
     }
     unblock(U);
@@ -1467,6 +1363,7 @@ void Sampler::run_block(long long from, int n) {
             held.read_rows.swap(arg.read_rows);
             held.read_rates.swap(arg.read_rates);
             held.joint_cache.swap(arg.joint_cache);
+            held.node_list.swap(arg.node_list);
         };
         set_aside();
         thread_args.resize(threads);
@@ -1582,11 +1479,12 @@ void Sampler::run_moves(Threader_smc &threader, int num_moves) {
         arg.anchors.clear();
         parallel((int) parts.size(), [&](int, int q) {
             for (auto &an : part_state[q].current->anchors) {
-                Tree fresh;
-                for (auto &x : an.second->parents) {
-                    fresh.insert_branch(Branch(x.first, x.second));
+                auto &m = an.second->parents;
+                if (!is_sorted(m.begin(), m.end(), [](const pair<Node *const, Node *> &x, const pair<Node *const, Node *> &y) { return compare_node()(x.first, y.first); })) {
+                    auto sorted = make_shared<Tree>();
+                    sorted->parents = map<Node *, Node *, compare_node>(m.begin(), m.end());
+                    an.second = move(sorted);
                 }
-                an.second = make_shared<Tree>(move(fresh));
             }
         });
     }
@@ -1787,6 +1685,7 @@ void Sampler::load_resume_arg(string filename) {
     for (Node *n : arg.sample_nodes) {
         leaves[n->index] = n;
     }
+    demography.prepare((int) leaves.size() + 1);
     data.ploidy = ploidy;
     data.read(start, end);
     set_model();

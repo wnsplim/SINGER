@@ -224,7 +224,7 @@ void TSP::transfer(Recombination &r, Branch &prev_branch, Branch &next_branch) {
         for (int i = 0; i < curr_intervals.size(); i++) {
             if (curr_intervals[i]->lb >= r.start_time) {
                 double t = curr_intervals[i]->time;
-                temp[i] = cc->surv(t)/cc->surv(join_time)*exp(join_time - t);
+                temp[i] = cc->surv(t)/cc->surv(join_time)*exp(demography.integral(join_time) - demography.integral(t));
             }
         }
         cc->update(r.deleted_node->time, join_time);
@@ -926,7 +926,7 @@ void TSP::build_masses(Masses &e) {
         double W = d > 0 ? (Rt - Bt)/d*S1 : 0;
         bool small = t - cut_time < 0.005;
         double W2 = W - S1*c;
-        double sis = exp(-(t - cut_time));
+        double sis = exp(-(demography.integral(t) - demography.integral(cut_time)));
         auto mass = [&](double a, double b, double Ba, double Bb, double Ga, double Gb, double Ha, double Hb, double Sa, double Sb) {
             Jump j;
             j.empty = b <= a;

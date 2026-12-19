@@ -258,7 +258,7 @@ void approx_BSP::weigh_lineage(Recombination &r) {
 double approx_BSP::landing_weight(Recombination &r, int i) {
     double lb = max(cut_time, r.start_time);
     double t = find_median(lb, r.recombined_branch.upper_node->time);
-    return exp(-(t - lb) - r.log_lineage_factor(cut_time, time_points[i]));
+    return exp(-(demography.integral(t) - demography.integral(lb)) - r.log_lineage_factor(cut_time, time_points[i]));
 }
 
 double approx_BSP::get_recomb_prob(double rho, double t) {

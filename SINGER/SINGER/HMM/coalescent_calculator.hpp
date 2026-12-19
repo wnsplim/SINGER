@@ -14,6 +14,7 @@
 #include "Branch.hpp"
 #include "Tree.hpp"
 #include "Recombination.hpp"
+#include "Demography.hpp"
 
 class coalescent_calculator {
 
@@ -73,6 +74,7 @@ private:
     vector<double> t = {};
     vector<int> sgn = {};
     vector<int> kk = {};
+    vector<double> G = {};
     vector<double> Lam = {};
     vector<double> E = {};
     vector<double> T = {};

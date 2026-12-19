@@ -28,7 +28,7 @@ double approx_coalescent_calculator::prob(double x, double y) {
 }
 
 double approx_coalescent_calculator::prob_integral(double x) {
-    x -= cut_time;
+    x = demography.integral(x) - demography.integral(cut_time);
     if (n0 == 1) {
         return 1 - exp(-x);
     }
@@ -44,12 +44,15 @@ double approx_coalescent_calculator::find_median(double x, double y) {
     if (y - x <= 0.01) {
         return 0.5*(x + y);
     }
+    double gc = demography.integral(cut_time);
+    x = demography.integral(x);
+    y = demography.integral(y);
     if (n0 == 1) {
         double q = 0.5*(exp(-x) + exp(-y));
-        return -log(q);
+        return demography.inverse(-log(q));
     }
-    x -= cut_time;
-    y -= cut_time;
+    x -= gc;
+    y -= gc;
     double nx = n0 + (1 - n0)*exp(-0.5*x);
     double ny = n0 + (1 - n0)*exp(-0.5*y);
     double nm = sqrt(nx*ny);
@@ -60,5 +63,5 @@ double approx_coalescent_calculator::find_median(double x, double y) {
     if (z < x or z > y) {
         z = 0.5*(x + y);
     }
-    return z + cut_time;
+    return demography.inverse(z + gc);
 }

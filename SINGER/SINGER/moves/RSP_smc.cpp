@@ -28,7 +28,8 @@ void RSP_smc::set_levels() {
     for (auto &e : events) {
         above += e.second->is_sample ? -1 : 1;
     }
-    level_rates.assign(1, 1.0 + above);
+    level_counts.assign(1, 1.0 + above);
+    level_g.assign(1, 0.0);
     extend_levels(0, above);
 }
 
@@ -41,9 +42,11 @@ void RSP_smc::extend_levels(int i, int above) {
             above -= events[i].second->is_sample ? -1 : 1;
             i++;
         }
+        double g = demography.integral(t);
+        level_lambda.push_back(level_lambda[j-1] + level_counts[j-1]*(g - level_g[j-1]));
         level_times.push_back(t);
-        level_rates.push_back(1.0 + above);
-        level_lambda.push_back(level_lambda[j-1] + level_rates[j-1]*(t - level_times[j-1]));
+        level_counts.push_back(1.0 + above);
+        level_g.push_back(g);
     }
 }
 
@@ -60,7 +63,17 @@ int RSP_smc::level_of(double s) {
 
 double RSP_smc::lambda(double s) {
     int j = level_of(s);
-    return level_lambda[j] + level_rates[j]*(s - level_times[j]);
+    return level_lambda[j] + level_counts[j]*(demography.integral(s) - level_g[j]);
+}
+
+double RSP_smc::level_mass(int j, double a, double b, double lam_hi, double extra) {
+    double k = level_counts[j] + extra;
+    double top = lambda(b) + (extra > 0 ? demography.integral(b) : 0) - lam_hi;
+    if (demography.same_epoch(a, b)) {
+        double bottom = lambda(a) + (extra > 0 ? demography.integral(a) : 0) - lam_hi;
+        return (exp(top) - exp(bottom))/(k*demography.rate(a));
+    }
+    return exp(top)*demography.back(k, a, b);
 }
 
 double RSP_smc::exp_lambda_integral(double lo, double hi) {
@@ -70,7 +83,7 @@ double RSP_smc::exp_lambda_integral(double lo, double hi) {
     double a = lo;
     while (a < hi) {
         double b = (j + 1 < (int) level_times.size()) ? min(level_times[j+1], hi) : hi;
-        total += (exp(lambda(b) - lam_hi) - exp(lambda(a) - lam_hi))/level_rates[j];
+        total += level_mass(j, a, b, lam_hi, 0);
         a = b;
         j += 1;
     }
@@ -78,13 +91,13 @@ double RSP_smc::exp_lambda_integral(double lo, double hi) {
 }
 
 double RSP_smc::sister_mass(double lo, double hi) {
-    double lam_hi = lambda(hi) + hi;
+    double lam_hi = lambda(hi) + demography.integral(hi);
     double total = 0;
     int j = level_of(lo);
     double a = lo;
     while (a < hi) {
         double b = (j + 1 < (int) level_times.size()) ? min(level_times[j+1], hi) : hi;
-        total += (exp(lambda(b) + b - lam_hi) - exp(lambda(a) + a - lam_hi))/(level_rates[j] + 1);
+        total += level_mass(j, a, b, lam_hi, 1);
         a = b;
         j += 1;
     }
@@ -100,7 +113,7 @@ double RSP_smc::draw_start_time(double lo, double hi) {
         double b = (j + 1 < (int) level_times.size()) ? min(level_times[j+1], hi) : hi;
         piece_lo.push_back(a);
         piece_hi.push_back(b);
-        piece_mass.push_back((exp(lambda(b) - lam_hi) - exp(lambda(a) - lam_hi))/level_rates[j]);
+        piece_mass.push_back(level_mass(j, a, b, lam_hi, 0));
         a = b;
         j += 1;
     }
@@ -110,8 +123,12 @@ double RSP_smc::draw_start_time(double lo, double hi) {
         w -= piece_mass[p];
         p += 1;
     }
-    double k = level_rates[level_of(piece_lo[p])];
-    double u = piece_lo[p] + log1p(uniform_random()*expm1(k*(piece_hi[p] - piece_lo[p])))/k;
+    double k = level_counts[level_of(piece_lo[p])];
+    if (!demography.same_epoch(piece_lo[p], piece_hi[p])) {
+        return demography.solve_back(k, piece_lo[p], piece_hi[p], uniform_random()*demography.back(k, piece_lo[p], piece_hi[p]));
+    }
+    double h = k*demography.rate(piece_lo[p]);
+    double u = piece_lo[p] + log1p(uniform_random()*expm1(h*(piece_hi[p] - piece_lo[p])))/h;
     return min(max(u, piece_lo[p]), piece_hi[p]);
 }
 
@@ -231,9 +248,10 @@ void RSP_smc::update_tree(const Recombination &r) {
     }
     int js = (int) (lower_bound(level_times.begin(), level_times.end(), lo) - level_times.begin());
     level_times.resize(js);
-    level_rates.resize(js);
+    level_counts.resize(js);
+    level_g.resize(js);
     level_lambda.resize(js);
-    extend_levels((int) (at(lo) - events.begin()), (int) level_rates[js-1] - 1);
+    extend_levels((int) (at(lo) - events.begin()), (int) level_counts[js-1] - 1);
     stale = min(stale, js);
 }
 
@@ -251,12 +269,13 @@ double RSP_smc::visible_length(const Flat_tree &tree) {
     eg_sum[0] = 0;
     g_tail[m-1] = 0;
     for (int j = j0; j + 1 < m; j++) {
-        double k = level_rates[j];
+        double k = level_counts[j];
         double d = level_times[j+1] - level_times[j];
-        double decay = -expm1(-k*d);
-        e_lev[j] = exp(level_lambda[j+1])*decay/k;
+        double decay = -expm1(-k*(level_g[j+1] - level_g[j]));
+        double b = demography.back(k, level_times[j], level_times[j+1]);
+        e_lev[j] = demography.same_epoch(level_times[j], level_times[j+1]) ? exp(level_lambda[j+1])*decay/(k*demography.rate(level_times[j])) : exp(level_lambda[j+1])*b;
         g_lev[j] = exp(-level_lambda[j])*decay/k;
-        a_sum[j+1] = a_sum[j] + d/k + (-decay)/k/k;
+        a_sum[j+1] = a_sum[j] + d/k - b/k;
         e_sum[j+1] = e_sum[j] + e_lev[j];
     }
     for (int j = m - 2; j >= 0; j--) {

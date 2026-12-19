@@ -189,12 +189,16 @@ double Tree::prior_likelihood() {
     }
     sort(events.begin(), events.end());
     double log_likelihood = 0;
-    double prev = 0;
+    double g_prev = 0;
     int k = 0;
     for (auto &e : events) {
-        log_likelihood -= 0.5*k*(k - 1)*(e.first - prev);
+        double g = demography.integral(e.first);
+        log_likelihood -= 0.5*k*(k - 1)*(g - g_prev);
+        if (e.second < 0) {
+            log_likelihood += demography.log_rate(e.first);
+        }
         k += e.second;
-        prev = e.first;
+        g_prev = g;
     }
     return log_likelihood;
 }

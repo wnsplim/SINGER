@@ -82,33 +82,37 @@ void coalescent_calculator::refresh() {
         W.resize(m);
         B.resize(m);
         kk.resize(m);
+        G.resize(m);
         j0 = 0;
     }
     if (j0 == 0) {
         E[0] = exp(-Lam[0]);
         kk[0] = 1 - accumulate(sgn.begin(), sgn.end(), 0);
+        G[0] = demography.integral(t[0]);
     }
     for (int j = j0; j + 1 < m; j++) {
         kk[j+1] = kk[j] + sgn[j+1];
+        G[j+1] = demography.integral(t[j+1]);
         double k = kk[j] + extra;
-        double dt = t[j+1] - t[j];
+        double dt = t[j+1] - t[j], dg = G[j+1] - G[j];
         if (k == 0) {
             E[j+1] = E[j];
             Lam[j+1] = Lam[j];
-            B[j+1] = B[j] + W[j]*dt + 0.5*dt*dt;
+            B[j+1] = demography.same_epoch(t[j], t[j+1]) ? B[j] + demography.rate(t[j])*W[j]*dt + demography.rate(t[j])*0.5*dt*dt : B[j] + W[j]*dg + demography.moment(t[j], t[j+1]);
             W[j+1] = W[j] + dt;
             continue;
         }
-        E[j+1] = exp(-(Lam[j] + k*dt));
-        Lam[j+1] = Lam[j] + k*dt;
-        double e = -expm1(-k*dt);
-        B[j+1] = B[j] + W[j]*e/k + dt/k - e/k/k;
-        W[j+1] = W[j]*(1 - e) + e/k;
+        E[j+1] = exp(-(Lam[j] + k*dg));
+        Lam[j+1] = Lam[j] + k*dg;
+        double e = -expm1(-k*dg);
+        double b = demography.back(k, t[j], t[j+1]);
+        B[j+1] = B[j] + W[j]*e/k + dt/k - b/k;
+        W[j+1] = W[j]*(1 - e) + b;
     }
     T[m-1] = E[m-1]/(kk[m-1] + extra);
     for (int j = m - 2; j >= 0; j--) {
         double k = kk[j] + extra;
-        T[j] = T[j+1] + (k == 0 ? 0 : E[j]*(-expm1(-k*(t[j+1] - t[j])))/k);
+        T[j] = T[j+1] + (k == 0 ? 0 : E[j]*(-expm1(-k*(G[j+1] - G[j])))/k);
     }
     rebuild_from = m;
 }
@@ -124,11 +128,12 @@ double coalescent_calculator::tail_at(double x) {
     if (k == 0) {
         return above;
     }
-    double ex = exp(-(Lam[j] + k*(x - t[j])));
+    double g = demography.integral(x);
+    double ex = exp(-(Lam[j] + k*(g - G[j])));
     if (j + 1 == m) {
         return ex/k;
     }
-    return above + ex*(-expm1(-k*(t[j+1] - x)))/k;
+    return above + ex*(-expm1(-k*(G[j+1] - g)))/k;
 }
 
 double coalescent_calculator::tail(double x) {
@@ -154,15 +159,17 @@ double coalescent_calculator::rel_prob(double x, double y) {
     refresh();
     int m = (int) t.size();
     int j = (int) (upper_bound(t.begin(), t.end(), x) - t.begin()) - 1;
-    double p = 0, dl = 0, a = x;
+    double p = 0, dl = 0, a = x, ga = demography.integral(x);
     for (; a < y and j < m; j++) {
         double k = kk[j] + extra;
-        double b = (j + 1 < m) ? min(t[j+1], y) : y;
+        bool node = j + 1 < m and t[j+1] <= y;
+        double b = node ? t[j+1] : y, gb = node ? G[j+1] : demography.integral(y);
         if (k > 0) {
-            p += exp(-dl)*(-expm1(-k*(b - a)))/k;
-            dl += k*(b - a);
+            p += exp(-dl)*(-expm1(-k*(gb - ga)))/k;
+            dl += k*(gb - ga);
         }
         a = b;
+        ga = gb;
     }
     return p;
 }
@@ -172,24 +179,27 @@ double coalescent_calculator::prob_inv(double x, double y, double u) {
     int m = (int) t.size();
     int j = (int) (upper_bound(t.begin(), t.end(), x) - t.begin()) - 1;
     double k0 = kk[j] + extra;
+    double gx = demography.integral(x);
     if (k0 > 0 and (j + 1 >= m or y <= t[j+1])) {
-        return min(y, x - log1p(-min(1.0, u*((-expm1(-k0*(y - x)))/k0)*k0))/k0);
+        return min(y, demography.inverse(gx - log1p(-min(1.0, u*((-expm1(-k0*(demography.integral(y) - gx)))/k0)*k0))/k0));
     }
     double target = u*rel_prob(x, y);
-    double dl = 0, a = x;
+    double dl = 0, a = x, ga = gx;
     for (; j < m; j++) {
         double k = kk[j] + extra;
-        double b = (j + 1 < m) ? min(t[j+1], y) : y;
+        bool node = j + 1 < m and t[j+1] <= y;
+        double b = node ? t[j+1] : y, gb = node ? G[j+1] : demography.integral(y);
         if (k > 0) {
             double ea = exp(-dl);
-            double seg = ea*(-expm1(-k*(b - a)))/k;
+            double seg = ea*(-expm1(-k*(gb - ga)))/k;
             if (target <= seg or b >= y) {
-                return min(y, a - log1p(-min(1.0, target*k/ea))/k);
+                return min(y, demography.inverse(ga - log1p(-min(1.0, target*k/ea))/k));
             }
             target -= seg;
-            dl += k*(b - a);
+            dl += k*(gb - ga);
         }
         a = b;
+        ga = gb;
     }
     return y;
 }
@@ -198,7 +208,8 @@ double coalescent_calculator::log_density(double x, double y, double s) {
     double p = rel_prob(x, y);
     int jx = (int) (upper_bound(t.begin(), t.end(), x) - t.begin()) - 1;
     int js = (int) (upper_bound(t.begin(), t.end(), s) - t.begin()) - 1;
-    return p > 0 ? Lam[jx] + (kk[jx] + extra)*(x - t[jx]) - (Lam[js] + (kk[js] + extra)*(s - t[js])) - log(p) : -numeric_limits<double>::infinity();
+    double kx = kk[jx] + extra, ks = kk[js] + extra;
+    return p > 0 ? log(demography.rate(s)) + Lam[jx] + kx*(demography.integral(x) - G[jx]) - (Lam[js] + ks*(demography.integral(s) - G[js])) - log(p) : -numeric_limits<double>::infinity();
 }
 
 double coalescent_calculator::surv(double x) {
@@ -207,7 +218,7 @@ double coalescent_calculator::surv(double x) {
     }
     refresh();
     int j = (int) (upper_bound(t.begin(), t.end(), x) - t.begin()) - 1;
-    return exp(-(Lam[j] + (kk[j] + extra)*(x - t[j])));
+    return exp(-(Lam[j] + (kk[j] + extra)*(demography.integral(x) - G[j])));
 }
 
 double coalescent_calculator::surv_inv(double p) {
@@ -218,7 +229,7 @@ double coalescent_calculator::surv_inv(double p) {
     double l = -log(p);
     int j = (int) (upper_bound(Lam.begin(), Lam.end(), l) - Lam.begin()) - 1;
     j = max(j, 0);
-    return t[j] + (l - Lam[j])/(kk[j] + extra);
+    return demography.inverse(G[j] + (l - Lam[j])/(kk[j] + extra));
 }
 
 double coalescent_calculator::recomb_mass(double s, double v) {
@@ -226,13 +237,14 @@ double coalescent_calculator::recomb_mass(double s, double v) {
     double x = min(s, v);
     int jx = (int) (upper_bound(t.begin(), t.end(), x) - t.begin()) - 1;
     double kx = kk[jx] + extra;
-    double dx = x - t[jx];
-    double ex = -expm1(-kx*dx);
-    double b2 = B[jx] + W[jx]*ex/kx + dx/kx - ex/kx/kx;
+    double dx = x - t[jx], gx = demography.integral(x) - G[jx];
+    double ex = -expm1(-kx*gx);
+    double bx = demography.back(kx, t[jx], x);
+    double b2 = B[jx] + W[jx]*ex/kx + dx/kx - bx/kx;
     if (s > v) {
         return b2;
     }
-    return b2 + (W[jx]*(1 - ex) + ex/kx)*(tail(x) - tail(v))*exp(Lam[jx] + kx*dx);
+    return b2 + (W[jx]*(1 - ex) + bx)*(tail(x) - tail(v))*exp(Lam[jx] + kx*gx);
 }
 
 int coalescent_calculator::locate(double x) {
@@ -256,24 +268,26 @@ double coalescent_calculator::tail(double x, int j, double &s) {
     int m = (int) t.size();
     double k = kk[j] + extra;
     double above = j + 1 < m ? T[j+1] : 0;
-    s = exp(-(Lam[j] + k*(x - t[j])));
+    double g = demography.integral(x);
+    s = exp(-(Lam[j] + k*(g - G[j])));
     if (k == 0) {
         return above;
     }
     if (j + 1 == m) {
         return s/k;
     }
-    return above + s*(-expm1(-k*(t[j+1] - x)))/k;
+    return above + s*(-expm1(-k*(G[j+1] - g)))/k;
 }
 
 double coalescent_calculator::recomb_mass(double x, int j, double d, double &m) {
     refresh();
     double kx = kk[j] + extra;
-    double dx = x - t[j];
-    double ex = -expm1(-kx*dx);
-    double b2 = B[j] + W[j]*ex/kx + dx/kx - ex/kx/kx;
+    double dx = x - t[j], gx = demography.integral(x) - G[j];
+    double ex = -expm1(-kx*gx);
+    double bx = demography.back(kx, t[j], x);
+    double b2 = B[j] + W[j]*ex/kx + dx/kx - bx/kx;
     if (d > 0) {
-        m = b2 + (W[j]*(1 - ex) + ex/kx)*d*exp(Lam[j] + kx*dx);
+        m = b2 + (W[j]*(1 - ex) + bx)*d*exp(Lam[j] + kx*gx);
     }
     return b2;
 }
@@ -281,8 +295,8 @@ double coalescent_calculator::recomb_mass(double x, int j, double d, double &m) 
 double coalescent_calculator::recomb_density(double x) {
     refresh();
     int j = locate(x);
-    double k = kk[j] + extra, e = -expm1(-k*(x - t[j]));
-    return W[j]*(1 - e) + e/k;
+    double k = kk[j] + extra, e = -expm1(-k*(demography.integral(x) - G[j]));
+    return W[j]*(1 - e) + demography.back(k, t[j], x);
 }
 
 double coalescent_calculator::find_median(double x, double y) {
@@ -297,21 +311,24 @@ double coalescent_calculator::find_median(double x, double y) {
     int j = (int) (upper_bound(t.begin(), t.end(), x) - t.begin()) - 1;
     double dl = 0; // referenced to x so the exponential factors out and cannot underflow
     double P = 0, Q1 = 0;
-    double a = x;
+    double a = x, ga = demography.integral(x);
     while (a < y and j < m) {
         double k = kk[j] + extra;
-        double b = (j + 1 < m) ? min(t[j+1], y) : y;
+        bool node = j + 1 < m and t[j+1] <= y;
+        double b = node ? t[j+1] : y, gb = node ? G[j+1] : demography.integral(y);
         double ea = exp(-dl);
+        bool one = demography.same_epoch(a, b);
         if (isinf(b)) {
             P += ea/k;
-            Q1 += ((a - x)*ea)/k + ea/k/k;
+            Q1 += ((a - x)*ea)/k + (one ? ea/k/(k*demography.rate(a)) : ea*demography.forth(k, a, b)/k);
             break;
         }
-        double eb = exp(-(dl + k*(b - a)));
+        double eb = exp(-(dl + k*(gb - ga)));
         P += (ea - eb)/k;
-        Q1 += ((a - x)*ea - (b - x)*eb)/k + (ea - eb)/k/k;
-        dl += k*(b - a);
+        Q1 += ((a - x)*ea - (b - x)*eb)/k + (one ? (ea - eb)/k/(k*demography.rate(a)) : ea*demography.forth(k, a, b)/k);
+        dl += k*(gb - ga);
         a = b;
+        ga = gb;
         j += 1;
     }
     return x + Q1/P;
