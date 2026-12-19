@@ -9,11 +9,12 @@
 #include <algorithm>
 #include <cmath>
 
-std::mt19937 random_engine;
-std::uniform_real_distribution<> uniform_distribution(0.0, 1.0);
+thread_local std::mt19937 random_engine;
+
+thread_local const std::atomic<bool> *stop_flag = nullptr;
 
 double uniform_random() {
-    return uniform_distribution(random_engine);
+    return std::generate_canonical<double, std::numeric_limits<double>::digits>(random_engine);
 }
 
 // geometric waiting times in place of std::binomial_distribution, whose rejection branch (n min(p, 1 - p) >= 8) is biased in libstdc++ (land/finite/da/logs/binom6b.log)

@@ -5,8 +5,7 @@
 
 #include "Emission.hpp"
 
-static double join_value(const Site_messages &s, Branch &branch, double time, Node *node) {
-    int k = branch.lower_node->flat_index;
+static double join_value(const Site_messages &s, int k, Branch &branch, double time, Node *node) {
     double l2 = s.unit*(time - branch.lower_node->time);
     double l3 = s.unit*(time - node->time);
     const Msg &md = s.in[k];
@@ -23,10 +22,10 @@ static double join_value(const Site_messages &s, Branch &branch, double time, No
     return w - s.empty_term;
 }
 
-static double site_ratio_two(const Site_messages &s, Branch &branch, double time, Node *node) {
-    double v = join_value(s, branch, time, node);
+static double site_ratio_two(const Site_messages &s, int k, Branch &branch, double time, Node *node) {
+    double v = join_value(s, k, branch, time, node);
     for (const Site_messages &x : s.alt) {
-        v += join_value(x, branch, time, node);
+        v += join_value(x, k, branch, time, node);
     }
     return v/s.scale;
 }
@@ -258,7 +257,7 @@ static double history_emit(const Emission &h, int k, double emit, const Edge_mat
 }
 
 double Emission::mut_emit(Branch &branch, double emit, const Edge_matrices *cached) {
-    int S = model->states, k = branch.lower_node->flat_index;
+    int S = model->states, k = order->index_of(branch.lower_node);
     if (augment) {
         return history_emit(*this, k, emit, cached[0]);
     }
@@ -280,14 +279,15 @@ double Emission::mut_emit(Branch &branch, double emit, const Edge_matrices *cach
 }
 
 double Emission::mut_emit(Branch &branch, double time, Node *node, double emit) {
+    int k = order == nullptr ? flat_index : order->index_of(branch.lower_node);
     for (const Site_messages *site : sites) {
-        emit *= site_ratio_two(*site, branch, time, node);
+        emit *= site_ratio_two(*site, k, branch, time, node);
     }
     return emit;
 }
 
 void Emission::null_logs_base(Branch &branch, const Edge_matrices *cached, double *out) {
-    int S = model->states, k = branch.lower_node->flat_index;
+    int S = model->states, k = order->index_of(branch.lower_node);
     if (augment) {
         const Site_messages &m = *main_pattern;
         bool sym = model->base_symmetric();

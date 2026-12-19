@@ -25,10 +25,7 @@ void Node::set_site(double pos, double s) {
         lo->second = s;
         return;
     }
-    size_t at = lo - mutation_sites.begin();
-    size_t cur = it - mutation_sites.begin();
     mutation_sites.insert(lo, {pos, s});
-    it = mutation_sites.begin() + (cur >= at ? cur + 1 : cur);
 }
 
 void Node::add_mutation(double pos) {
@@ -57,63 +54,13 @@ void Node::build_missing_table() {
     }
 }
 
-double Node::called_width(int bin, double assayed) {
-    while (width_at > 0 and width_table[width_at - 1].first >= bin) {
-        width_at--;
-    }
-    while (width_at < width_table.size() and width_table[width_at].first < bin) {
-        width_at++;
-    }
-    return width_at < width_table.size() and width_table[width_at].first == bin ? width_table[width_at].second : assayed;
-}
-
-void Node::write_state(double pos, double s) {
-    if (s == 0) {
-        auto lo = lower_bound(mutation_sites.begin(), mutation_sites.end(), pos, site_less);
-        if (lo == mutation_sites.end() or lo->first != pos) {
-            return;
-        }
-        bool on_it = (it == lo);
-        size_t at = lo - mutation_sites.begin();
-        size_t cur = it - mutation_sites.begin();
-        mutation_sites.erase(lo);
-        if (on_it) {
-            it = mutation_sites.begin();
-        } else {
-            it = mutation_sites.begin() + (cur > at ? cur - 1 : cur);
-        }
-    } else {
-        set_site(pos, s);
-    }
+double Node::called_width(int bin, double assayed) const {
+    auto lo = lower_bound(width_table.begin(), width_table.end(), bin, [](const pair<int, double> &e, int b) { return e.first < b; });
+    return lo != width_table.end() and lo->first == bin ? lo->second : assayed;
 }
 
 shared_ptr<Node> new_node(double t) {
     return make_shared<Node>(t);
 }
 
-void Node::move_iterator(double m) {
-    if (it->first < m) {
-        if (next(it)->first == m) {
-            ++it;
-            return;
-        }
-    } else if (it->first > m) {
-        if (prev(it)->first <= m) {
-            --it;
-            return;
-        }
-    }
-    if (abs(it->first - m) < 20) {
-        while (it != mutation_sites.begin() and it->first > m) {
-            --it;
-        }
-        while (next(it) != mutation_sites.end() and next(it)->first <= m) {
-            ++it;
-        }
-    } else {
-        it = upper_bound(mutation_sites.begin(), mutation_sites.end(), m,
-                         [](double p, const pair<double, double> &e) { return p < e.first; });
-        --it;
-    }
-    assert(it->first <= m and next(it)->first > m);
-}
+thread_local vector<pair<Node *, double>> *time_journal = nullptr;

@@ -94,6 +94,10 @@ public:
             return;
         }
         int SS = states*states;
+        if (memo_stamp != stamp) {
+            memo_stamp = stamp;
+            fill(memo_x, memo_x + (1 << memo_bits), NAN);
+        }
         uint64_t bits;
         memcpy(&bits, &x, sizeof bits);
         size_t slot = (size_t) ((bits*0x9E3779B97F4A7C15ULL) >> (64 - memo_bits));
@@ -134,7 +138,7 @@ public:
 
     void count_matrix(double x, double *M) const;
 
-    void sample_path(int a, int b, double x, double P_ab, vector<pair<double, int>> &path, bool change = false) const;
+    void sample_path(int a, int b, double x, double P_ab, vector<pair<double, int>> &path, bool change = false, double first_draw = -1) const;
 
     static double regularized_gamma(double a, double x);
 
@@ -151,8 +155,9 @@ private:
     vector<double> cijg = {};
     vector<double> split_terms = {};
     static const int memo_bits = 12;
-    mutable vector<double> memo_x = {};
-    mutable vector<double> memo_T = {};
+    static thread_local int memo_stamp;
+    static thread_local double memo_x[1 << memo_bits];
+    static thread_local double memo_T[(max_states*max_states) << memo_bits];
 
     void decompose();
 

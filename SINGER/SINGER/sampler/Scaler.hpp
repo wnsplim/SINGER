@@ -21,7 +21,7 @@ public:
     unordered_map<Node *, vector<Node *>> children = {};
     vector<Node *> sorted_nodes = {};
     vector<double> times = {};
-    unordered_map<Node *, int> position = {};
+    vector<int> position = {};
     vector<double> node_deltas = {};
     vector<double> rates = {};
     vector<double> accumulated_arg_length = {};
@@ -43,7 +43,7 @@ public:
     
     void map_mutations(ARG &a);
     
-    void add_mutation(double w, double lb, double ub);
+    void add_mutation(double w, double lb, double ub, int first, int last);
     
     void rescale(ARG &a, double theta);
     

@@ -184,11 +184,11 @@ void Threader_smc::exact_internal_rethread(ARG &a, tuple<double, Branch, double>
         }
         int K = (int) a.model.rates.size();
         for (int slot = 0; sparse and slot < (int) site_slot.size(); slot++) {
-            if (full_stamp[slot_site[slot]] != a.model.stamp) {
+            if (a.site_table->full_stamp[slot_site[slot]] != a.model.stamp) {
                 continue;
             }
             for (int c = 0; c < K; c++) {
-                full_in[slot_site[slot]*K + c].swap(next_in[slot*K + c]);
+                a.site_table->full_in[slot_site[slot]*K + c].swap(next_in[slot*K + c]);
             }
         }
     } else {
@@ -215,12 +215,8 @@ double Threader_smc::log_pi_ratio(ARG &a) {
             tree_lo.backward_update(it->second);
         }
     }
-    a.window_copy_into(new_arg, pos_lo);
-    new_arg.add(new_joining_branches, added_branches);
-    double pi_new = new_arg.corrected_smc_prior(added_branches, lo, hi, pos_lo, tree_lo);
-    a.window_copy_into(old_arg, pos_lo);
-    old_arg.add(a.joining_branches, a.removed_branches);
-    double pi_old = old_arg.corrected_smc_prior(a.removed_branches, lo, hi, pos_lo, tree_lo);
+    double pi_new = a.corrected_smc_prior(new_joining_branches, added_branches, lo, hi, pos_lo, tree_lo, new_passed);
+    double pi_old = a.corrected_smc_prior(a.joining_branches, a.removed_branches, lo, hi, pos_lo, tree_lo, old_passed);
     if (no_data) {
         return pi_new - pi_old;
     }
@@ -244,6 +240,7 @@ double Threader_smc::history_log_ratio(ARG &a) {
         return logl(a.node_weights(b, time, t_d, xu, xl, mask, u, w4)) - logl(a.model.transition_entry(u*(b.upper_node->time - b.lower_node->time), xu, xl));
     };
     for (int i = start_index; i < end_index; i++) {
+        check_stop();
         double x = a.coordinates[i];
         while (oj != a.joining_branches.end() and oj->first <= x) {
             bo = oj->second;
@@ -275,7 +272,7 @@ double Threader_smc::history_log_ratio(ARG &a) {
         double to = ro.upper_node->time, tn = rn.upper_node->time;
         for (const Pattern_group &g : groups_of(a, i)) {
             a.column_below(ratio_flat, ratio_order, x, &g.forced, ratio_below);
-            bool data = query->is_sample ? !g.forced[query->index] : ratio_below[query->flat_index] > 0;
+            bool data = query->is_sample ? !g.forced[query->index] : ratio_below[ratio_order.index_of(query)] > 0;
             if (!data or ratio_below[ratio_order.top] == 0) {
                 continue;
             }
@@ -290,7 +287,7 @@ double Threader_smc::history_log_ratio(ARG &a) {
         }
         auto column = [&](double pos, int base) {
             a.column_below(ratio_flat, ratio_order, pos, nullptr, ratio_below);
-            unsigned mask = a.query_mask(query, ratio_below, pos, base);
+            unsigned mask = a.query_mask(ratio_order, query, ratio_below, pos, base);
             if (mask == 0) {
                 return;
             }
@@ -314,7 +311,7 @@ double Threader_smc::history_log_ratio(ARG &a) {
                 ll += logl(a.join_value(cn, -1, mask)) - logl(a.join_value(co, -1, mask));
                 return;
             }
-            const vector<Mutation_row> &rows = a.mutations.at(pos);
+            const vector<Mutation_row> &rows = a.site_of(pos).rows;
             if (base >= 0 and a.only_replaced_changes(rows, base, cn, co, bn, bo, pos)) {
                 const Joint_terms &J = a.joint_terms(a.join_case(ratio_flat, ratio_order, ratio_below, bn, tn, query, true, unit), a.join_case(ratio_flat, ratio_order, ratio_below, bo, to, query, true, unit), bn, tn, bo, to, unit*a.data_length(ratio_flat, ratio_order, ratio_below), unit);
                 int b = unknown ? -1 : base;
@@ -334,7 +331,7 @@ double Threader_smc::history_log_ratio(ARG &a) {
             column(*mut_it, -1);
             ++mut_it;
         }
-        for (auto &e : a.exception_sites[i]) {
+        for (auto &e : a.site_table->exception_sites[i]) {
             column(e.first, e.second);
         }
     }
@@ -430,7 +427,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
     };
     auto pattern_w = [&](const vector<vector<Msg>> &set, int b, double &w_o, double &w_n) {
         Node *query = ro.lower_node;
-        int kq = query->flat_index, kd_o = bo.lower_node->flat_index, kd_n = bn.lower_node->flat_index;
+        int kq = ratio_order.index_of(query), kd_o = ratio_order.index_of(bo.lower_node), kd_n = ratio_order.index_of(bn.lower_node);
         w_o = w_n = 0;
         for (int k = 0; k < K; k++) {
             const vector<Msg> &msg = set[b*K + k];
@@ -499,8 +496,8 @@ double Threader_smc::data_log_ratio(ARG &a) {
         Node *query = ro.lower_node;
         a.peel_site(ratio_flat, ratio_order, unit, pos, ratio_peel);
         int nc = a.cell_count(g);
-        int kl[2] = {ratio_order.index_of(ratio_flat, g.leaves[0]), ratio_order.index_of(ratio_flat, g.leaves[1])};
-        int kq = query->flat_index, kd_o = bo.lower_node->flat_index, kd_n = bn.lower_node->flat_index;
+        int kl[2] = {ratio_order.index_of(g.leaves[0]), ratio_order.index_of(g.leaves[1])};
+        int kq = ratio_order.index_of(query), kd_o = ratio_order.index_of(bo.lower_node), kd_n = ratio_order.index_of(bn.lower_node);
         double w_o = 0, w_n = 0;
         for (int c = 0; c < nc; c++) {
             if (g.L[c] == 0) {
@@ -512,7 +509,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
             for (int j = 0; j < 2; j++) {
                 if (!ratio_peel.missing[kl[j]]) {
                     int code = a.cell_code(g, a.cell_allele_of(g, c, j));
-                    count[a.count_index((int) g.leaves[j]->get_state(pos))] -= 1;
+                    count[a.count_index(a.site_of(pos).state(g.leaves[j]))] -= 1;
                     count[a.count_index(code)] += 1;
                     ratio_cell[kl[j]] = a.leaf_message(code);
                     a.repeel_path(ratio_flat, ratio_order, unit, kl[j], ratio_cell);
@@ -529,6 +526,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
 
     double ll = 0;
     for (int i = start_index; i < end_index; i++) {
+        check_stop();
         double x = a.coordinates[i];
         bool moved = false;
         while (oj != a.joining_branches.end() and oj->first <= x) {
@@ -682,7 +680,7 @@ double Threader_smc::data_log_ratio(ARG &a) {
                 int slot = site_slot.at(*mut_it);
                 const Site_messages &s = site_pool[slot];
                 Node *query = ro.lower_node;
-                int kd_o = bo.lower_node->flat_index, kd_n = bn.lower_node->flat_index;
+                int kd_o = ratio_order.index_of(bo.lower_node), kd_n = ratio_order.index_of(bn.lower_node);
                 double w_o = 0, w_n = 0;
                 auto add = [&](const Site_messages &m) {
                     w_o += join(bo, ro.upper_node->time, query, m.nu, m.in[kd_o], m.above[kd_o], m.unit);
@@ -697,13 +695,13 @@ double Threader_smc::data_log_ratio(ARG &a) {
                     int site = slot_site[slot];
                     for (int c = 0; c < K; c++) {
                         const Site_messages &m = c == 0 ? s : s.parts[c - 1];
-                        if (full_stamp[site] != a.model.stamp) {
-                            a.graft_single(ratio_flat, ratio_order, m.unit, m.in, ro, bo, full_in[site*K + c]);
-                            full_empty[site*K + c] = m.empty_term;
+                        if (a.site_table->full_stamp[site] != a.model.stamp) {
+                            a.graft_single(ratio_flat, ratio_order, m.unit, m.in, ro, bo, a.site_table->full_in[site*K + c]);
+                            a.site_table->full_empty[site*K + c] = m.empty_term;
                         }
                         a.graft_single(ratio_flat, ratio_order, m.unit, m.in, rn, bn, next_in[slot*K + c]);
                     }
-                    full_stamp[site] = a.model.stamp;
+                    a.site_table->full_stamp[site] = a.model.stamp;
                 }
             }
             rest -= 1;
@@ -955,11 +953,7 @@ void Threader_smc::set_emission_sites(ARG &a, Emission &e, bool &stale, int bin,
                 }
             } else if (sparse) {
                 int K = (int) a.model.rates.size(), site = (int) (a.site_at(m.first) - a.site_list.begin());
-                if (full_stamp.size() != a.site_list.size()) {
-                    full_stamp.assign(a.site_list.size(), -1);
-                    full_in.resize(a.site_list.size()*K);
-                    full_empty.resize(a.site_list.size()*K);
-                }
+                a.size_messages();
                 if (slot >= (int) slot_site.size()) {
                     slot_site.resize(slot + 1);
                     next_in.resize((slot + 1)*K);
@@ -967,10 +961,10 @@ void Threader_smc::set_emission_sites(ARG &a, Emission &e, bool &stale, int bin,
                 slot_site[slot] = site;
                 auto [lo, hi] = a.entries_in(query_leaf, m.first, nextafter(m.first, numeric_limits<double>::infinity()));
                 if (lo != hi) {
-                    full_stamp[site] = -1;
+                    a.site_table->full_stamp[site] = -1;
                     a.cell_sum_site(emit_flat, emit_order, unit, a.genotype_likelihoods[*lo], query_leaf, query_node, emit_peel, site_pool[slot]);
-                } else if (full_stamp[site] == a.model.stamp) {
-                    a.sparse_site(emit_flat, emit_order, unit, m.first, query_node, removed_upper, joined_upper, cut_time, emit_peel, site_pool[slot], &full_in[site*K], &full_empty[site*K]);
+                } else if (a.site_table->full_stamp[site] == a.model.stamp) {
+                    a.sparse_site(emit_flat, emit_order, unit, m.first, query_node, removed_upper, joined_upper, cut_time, emit_peel, site_pool[slot], &a.site_table->full_in[site*K], &a.site_table->full_empty[site*K]);
                 } else {
                     a.emission_site(emit_flat, emit_order, unit, m.first, query_node, emit_peel, site_pool[slot]);
                 }
@@ -998,6 +992,7 @@ void Threader_smc::run_BSP(ARG &a) {
     bsp.set_cutoff(cutoff);
     bsp.set_emission(pe);
     pe->model = &a.model;
+    pe->order = &emit_order;
     pe->augment = a.augment;
     bsp.start(a.start_tree, cut_time);
     coalescent_calculator c1(cut_time);
@@ -1027,7 +1022,7 @@ void Threader_smc::run_BSP(ARG &a) {
         }
     }
     bool mergeable = a.model.branch_product and !a.augment and !varying;
-    bsp.bin_rhos = &a.rhos;
+    bsp.bin_rhos = a.rhos.p.get();
     bsp.step_bin.assign(1, start_index);
     bool open_run = false;
     int run_first = 0;
@@ -1044,6 +1039,7 @@ void Threader_smc::run_BSP(ARG &a) {
         }
     };
     for (int i = start_index; i < end_index; i++) {
+        check_stop();
         bool query_change = a.coordinates[i] == query_it->first;
         bool record = a.coordinates[i] == recomb_it->first;
         mut_set.clear();
@@ -1052,7 +1048,7 @@ void Threader_smc::run_BSP(ARG &a) {
             mut_it++;
         }
         if (a.augment) {
-            for (auto &e : a.exception_sites[i]) {
+            for (auto &e : a.site_table->exception_sites[i]) {
                 mut_set.push_back({e.first, -1});
             }
         }
@@ -1149,6 +1145,7 @@ void Threader_smc::find_resume_index(ARG &a) {
     Branch new_branch = new_joining_branches.begin()->second;
     Branch old_branch = a.joining_branches.begin()->second;
     for (int i = start_index; i < end_index; i++) {
+        check_stop();
         auto old_at = old_it;
         if (a.coordinates[i] == new_it->first) {
             new_branch = new_it->second;
@@ -1173,6 +1170,7 @@ void Threader_smc::run_TSP(ARG &a, map<double, Branch> &jb, bool resume) {
     tsp.set_gap(gap);
     tsp.set_emission(be);
     be->model = &a.model;
+    be->order = a.model.branch_product ? nullptr : &emit_order;
     be->augment = a.augment;
     map<double, Recombination>::iterator recomb_it;
     map<double, Branch>::iterator join_it;
@@ -1234,6 +1232,7 @@ void Threader_smc::run_TSP(ARG &a, map<double, Branch> &jb, bool resume) {
     }
     bool stale = true;
     for (int i = first; i < end_index; i++) {
+        check_stop();
         if (i == resume_index and !resume) {
             tsp.save_state(saved_tsp);
             saved_recomb_it = recomb_it;
@@ -1286,7 +1285,7 @@ void Threader_smc::run_TSP(ARG &a, map<double, Branch> &jb, bool resume) {
             mut_it++;
         }
         if (a.augment) {
-            for (auto &e : a.exception_sites[i]) {
+            for (auto &e : a.site_table->exception_sites[i]) {
                 mut_set.push_back({e.first, -1});
             }
         }
@@ -1296,7 +1295,7 @@ void Threader_smc::run_TSP(ARG &a, map<double, Branch> &jb, bool resume) {
             if (stale) {
                 Node *n = next_branch.lower_node;
                 const vector<Node *> &nodes = emit_nodes[be->sites[0]->tree];
-                n->flat_index = (int) (lower_bound(nodes.begin(), nodes.end(), n, compare_node()) - nodes.begin());
+                be->flat_index = (int) (lower_bound(nodes.begin(), nodes.end(), n, compare_node()) - nodes.begin());
             }
         } else {
             be->sites.clear();
@@ -1362,23 +1361,23 @@ double Threader_smc::cut_ratio(ARG &a) {
     return old_length/new_length;
 }
 
-double Threader_smc::log_passed(ARG &a, ARG &full) {
+double Threader_smc::log_passed(ARG &a, vector<pair<double, bool>> &records) {
     double v = 0;
-    auto it = full.recombinations.upper_bound(a.cut_pos);
-    auto passed = [&](double x, int &n) {
-        if (a.recombinations.count(x) == 0) {
+    auto it = upper_bound(records.begin(), records.end(), a.cut_pos, [](double x, const pair<double, bool> &r) { return x < r.first; });
+    auto passed = [&](const pair<double, bool> &r, int &n) {
+        if (!r.second) {
             v += log(1 - ARG::stop_prob(n));
         } else {
             n++;
         }
     };
     int n = 0;
-    for (auto left = prev(it); left->first > start; --left) {
-        passed(left->first, n);
+    for (auto left = make_reverse_iterator(it); left != records.rend(); ++left) {
+        passed(*left, n);
     }
     n = 0;
-    for (; it->first < end; ++it) {
-        passed(it->first, n);
+    for (; it != records.end(); ++it) {
+        passed(*it, n);
     }
     return v;
 }
@@ -1399,7 +1398,7 @@ double Threader_smc::exact_acceptance_ratio(ARG &a) {
     }
     double h_old = tsp.eval_joining_nodes(a.joining_branches, a.removed_branches, start_index, a.coordinates);
     check_drawn_density(q_new, h_new);
-    log_rest = log_pi_ratio(a) + (log_passed(a, new_arg) - log_passed(a, old_arg)) + (q_old - q_new) + (h_old - h_new);
+    log_rest = log_pi_ratio(a) + (log_passed(a, new_passed) - log_passed(a, old_passed)) + (q_old - q_new) + (h_old - h_new);
     log_cut = log(jac);
     return exp(log_rest + log_cut);
 }

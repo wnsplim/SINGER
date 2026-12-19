@@ -32,7 +32,7 @@ public:
     shared_ptr<coalescent_calculator> cc1;
 
     double per_length(double rho, double L);
-    static int counter;
+    static thread_local int counter;
     
     TSP();
     

@@ -23,28 +23,41 @@ void Scaler::compute_deltas(ARG &a, Rate_map &mm, double start, double m) {
     auto span_length = [&](double x, double y) {
         return mm.coordinates.empty() ? y - x : mm.segment_distance(start + x, start + y)/m;
     };
-    map<Node *, double, compare_node> delta;
-    a.create_node_set();
-    for (Node *n : a.node_set) {
-        delta[n] = 0;
-    }
-    a.informed_edges([&](Node *child, Node *parent, double x0, double x1) {
+    int N = (int) a.node_list.size(), W = a.fold_wave_parts(), T = max(1, a.threads/4);
+    vector<double> delta(N, 0.0);
+    vector<vector<vector<pair<int, double>>>> by_owner(2*W, vector<vector<pair<int, double>>>(T));
+    a.informed_edges(a.fine_parts(), [&](int, int j, double, Node *child, Node *parent, double x0, double x1) {
         double w = span_length(x0, x1);
-        delta[child] += w;
-        delta[parent] -= w;
+        if (a.threads == 1) {
+            delta[child->index] += w;
+            delta[parent->index] -= w;
+            return;
+        }
+        by_owner[j][(long long) child->index*T/N].push_back({child->index, w});
+        by_owner[j][(long long) parent->index*T/N].push_back({parent->index, -w});
+    }, nullptr, T, [&](int b, int set) {
+        for (int j = set*W; j < set*W + W; j++) {
+            for (auto &[node, w] : by_owner[j][b]) {
+                delta[node] += w;
+            }
+            vector<pair<int, double>>().swap(by_owner[j][b]);
+        }
     });
     heterochronous = (*a.sample_nodes.rbegin())->time > 0;
     sorted_nodes.clear();
     node_deltas.clear();
     for (Node *n : a.sample_nodes) {
         sorted_nodes.push_back(n);
-        node_deltas.push_back(delta[n]);
+        node_deltas.push_back(delta[n->index]);
     }
-    for (auto &x : delta) {
-        if (!x.first->is_sample) {
-            sorted_nodes.push_back(x.first);
-            node_deltas.push_back(x.second);
-        }
+    vector<tuple<double, int, Node *>> inner;
+    for (auto it = a.node_list.begin() + a.sample_nodes.size(); it != a.node_list.end(); ++it) {
+        inner.push_back({(*it)->time, (*it)->index, *it});
+    }
+    sort(inner.begin(), inner.end());
+    for (auto &x : inner) {
+        sorted_nodes.push_back(get<2>(x));
+        node_deltas.push_back(delta[get<1>(x)]);
     }
     children.clear();
     if (heterochronous) {
@@ -69,10 +82,10 @@ void Scaler::compute_deltas(ARG &a, Rate_map &mm, double start, double m) {
         }
     }
     times.clear();
-    position.clear();
+    position.assign(N, 0);
     for (int i = 0; i < (int) sorted_nodes.size(); i++) {
         times.push_back(sorted_nodes[i]->time);
-        position[sorted_nodes[i]] = i;
+        position[sorted_nodes[i]->index] = i;
     }
 }
 
@@ -118,19 +131,65 @@ void Scaler::compute_new_grid(double theta) {
 
 void Scaler::map_mutations(ARG &a) {
     observed_arg_length.assign(num_windows, 0.0);
-    function<double(Node *)> time_of = [&](Node *n) { return n == a.root.get() ? n->time : times[position.at(n)]; };
-    a.expected_counts(&time_of, [&](Node *lower, Node *upper, double e) { add_mutation(e, time_of(lower), time_of(upper)); }, nullptr, nullptr);
+    function<double(Node *)> time_of = [&](Node *n) { return n == a.root.get() ? n->time : times[position[n->index]]; };
+    int T = max(1, min(a.threads/4, num_windows/6));
+    vector<double> load(num_windows);
+    for (int j = 0; j < num_windows; j++) {
+        load[j] = 1 + max(0.0, rates[upper_bound(times.begin(), times.end(), old_grid[j]) - times.begin() - 1]);
+    }
+    partial_sum(load.begin(), load.end(), load.begin());
+    vector<int> first_bin(T + 1, num_windows), owner_of(num_windows);
+    first_bin[0] = 0;
+    for (int j = 0, b = 0; j < num_windows; j++) {
+        while (b + 1 < T and load[j] > load.back()*(b + 1)/T) {
+            first_bin[++b] = j;
+        }
+        owner_of[j] = b;
+    }
+    for (int b = T - 1; b > 0; b--) {
+        first_bin[b] = min(first_bin[b], first_bin[b + 1]);
+    }
+    int W = a.fold_wave_parts();
+    vector<vector<array<double, 3>>> entries(2*W);
+    vector<vector<pair<int, int>>> owners(2*W);
+    atomic<int> folding[2] = {T, T};
+    a.expected_counts(a.fine_parts(), &time_of, [&](int, int i, double, int, int, Node *lower, Node *upper, double w, double d, double) {
+        double e = w*d, lb = time_of(lower), ub = time_of(upper);
+        int i0 = (int) (upper_bound(old_grid.begin(), old_grid.end(), lb) - old_grid.begin()) - 1;
+        if (a.threads == 1) {
+            add_mutation(e, lb, ub, i0, num_windows);
+            return;
+        }
+        int i1 = (int) (lower_bound(old_grid.begin(), old_grid.end(), ub) - old_grid.begin()) - 1;
+        entries[i].push_back({e, lb, ub});
+        owners[i].push_back({owner_of[i0], owner_of[max(i0, i1)]});
+    }, nullptr, T, [&](int b, int set) {
+        for (int j = set*W; j < set*W + W; j++) {
+            for (size_t k = 0; k < entries[j].size(); k++) {
+                if (owners[j][k].first <= b and b <= owners[j][k].second) {
+                    add_mutation(entries[j][k][0], entries[j][k][1], entries[j][k][2], first_bin[b], first_bin[b + 1]);
+                }
+            }
+        }
+        if (--folding[set] == 0) {
+            folding[set] = T;
+            for (int j = set*W; j < set*W + W; j++) {
+                vector<array<double, 3>>().swap(entries[j]);
+                vector<pair<int, int>>().swap(owners[j]);
+            }
+        }
+    });
 }
 
-void Scaler::add_mutation(double w, double lb, double ub) {
+void Scaler::add_mutation(double w, double lb, double ub, int first, int last) {
     if (isinf(ub)) {
         return;
     }
-    int index;
-    auto it = upper_bound(old_grid.begin(), old_grid.end(), lb);
-    it--;
-    index = (int) distance(old_grid.begin(), it);
-    while (old_grid[index] < ub) {
+    int index = first;
+    while (old_grid[index + 1] <= lb) {
+        index++;
+    }
+    while (index < last and old_grid[index] < ub) {
         observed_arg_length[index] += w*(min(ub, old_grid[index + 1]) - max(lb, old_grid[index]))/(ub - lb);
         index++;
     }
@@ -162,7 +221,7 @@ void Scaler::rescale(ARG &a, double theta) {
             }
             double lb = 0;
             for (Node *c : children[sorted_nodes[i]]) {
-                lb = max(lb, times[position.at(c)]);
+                lb = max(lb, times[position[c->index]]);
             }
             if (times[i] <= lb) {
                 times[i] = lb + 1e-6;

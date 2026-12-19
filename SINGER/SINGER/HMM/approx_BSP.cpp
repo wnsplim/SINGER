@@ -344,6 +344,7 @@ map<double, Branch> approx_BSP::sample_joining_branches(int start_index, vector<
     Interval_ptr interval = sample_curr_interval(x);
     Branch last = interval->branch;
     while (true) {
+        check_stop();
         x = trace_back_helper(interval, x);
         segments.push_back({x, interval->branch});
         if (x == 0) {

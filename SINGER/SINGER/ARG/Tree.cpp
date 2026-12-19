@@ -21,8 +21,14 @@ double Tree::length() {
 }
 
 void Flat_tree::touch() {
-    static int stamps = 0;
-    stamp = ++stamps;
+    static atomic<int> stamps = 0;
+    // blocks per thread: one shared increment per tree change stalled 64 threads on one cache line
+    thread_local unsigned next = 0, end = 0;
+    if (next == end) {
+        next = (unsigned) stamps.fetch_add(1024);
+        end = next + 1024;
+    }
+    stamp = (int) ++next;
 }
 
 void Flat_tree::assign(const Tree &tree) {
@@ -70,7 +76,7 @@ double Flat_tree::length() const {
     return l;
 }
 
-static vector<map<Node *, Node *, compare_node>::node_type> spare_nodes;
+thread_local vector<map<Node *, Node *, compare_node>::node_type> spare_nodes;
 
 void Tree::delete_branch(const Branch &b) {
     assert(b.upper_node != nullptr and b.lower_node != nullptr);

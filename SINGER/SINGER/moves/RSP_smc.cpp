@@ -39,7 +39,6 @@ void RSP_smc::extend_levels(int i, int above) {
         int j = (int) level_times.size();
         while (i < n and events[i].first == t) {
             above -= events[i].second->is_sample ? -1 : 1;
-            events[i].second->level = j;
             i++;
         }
         level_times.push_back(t);
@@ -198,8 +197,6 @@ void RSP_smc::set_tree(const Flat_tree &tree) {
     for (auto &x : tree.parents) {
         if (x.first->time > 0) {
             events.push_back({x.first->time, x.first});
-        } else {
-            x.first->level = 0;
         }
     }
     set_levels();
@@ -268,14 +265,27 @@ double RSP_smc::visible_length(const Flat_tree &tree) {
     for (int j = 0; j + 1 < m; j++) {
         eg_sum[j+1] = eg_sum[j] + e_lev[j]*g_tail[j+1];
     }
+    int nb = (int) tree.parents.size();
+    levels.resize(nb);
+    slots.reset(nb/2);
+    for (int i = 0, j = 0; i < nb; i++) {
+        Node *c = tree.parents[i].first;
+        while (j + 1 < m and level_times[j + 1] <= c->time) {
+            j++;
+        }
+        levels[i] = j;
+        if (!c->is_sample) {
+            slots.insert(c, j);
+        }
+    }
     double length = 0, total = 0;
     for (int i = 0; i < (int) tree.parents.size(); i++) {
-        Node *c = tree.parents[i].first, *p = tree.parents[i].second;
+        Node *p = tree.parents[i].second;
         if (p->index == -1) {
             continue;
         }
         length += tree.lengths[i];
-        int jc = c->level, jp = p->level;
+        int jc = levels[i], jp = slots.find(p);
         total += (a_sum[jp] - a_sum[jc]) + (eg_sum[jp] - eg_sum[jc]) - g_tail[jp]*(e_sum[jp] - e_sum[jc]);
     }
     stale = m;
@@ -320,6 +330,9 @@ void RSP_smc::approx_sample_recombination(Recombination &r, double cut_time) {
         exit(1);
     }
     if (r.deleted_node->time == r.inserted_node->time) {
+        if (time_journal != nullptr) {
+            time_journal->push_back({r.inserted_node, r.inserted_node->time});
+        }
         r.inserted_node->time = nextafter(r.inserted_node->time, numeric_limits<double>::infinity());
     }
     r.find_target_branch();

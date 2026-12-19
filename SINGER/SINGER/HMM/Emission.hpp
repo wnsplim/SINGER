@@ -31,6 +31,8 @@ public:
     double norm_scale = 1.0;
     double bin_width = 1.0;
     const Site_model *model = nullptr;
+    const Tree_order *order = nullptr;
+    int flat_index = -1;
     double unit = 0;
     double base_counts[max_states] = {};
     const Site_messages *base_groups[max_states] = {};

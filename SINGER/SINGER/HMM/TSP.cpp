@@ -8,7 +8,7 @@
 #include "TSP.hpp"
 #include <cstring>
 
-int TSP::counter = 0;
+thread_local int TSP::counter = 0;
 
 TSP::TSP() {
 }
@@ -104,16 +104,20 @@ void TSP::save_state(TSP &s) {
     vector<pair<int, vector<Interval *>>> p;
     vector<Kernel> k;
     Store st;
+    Mass_store ms;
     auto park = [&]() {
         arena.swap(a);
         forward_probs.swap(f);
         state_spaces.swap(p);
         kernels.swap(k);
         swap(store, st);
+        swap(mass_store, ms);
     };
     park();
     s = *this;
     park();
+    s.mass_store.entries.assign(mass_store.entries.begin(), mass_store.entries.begin() + mass_store.n);
+    s.mass_store.n = mass_store.n;
     s.cc = make_shared<coalescent_calculator>(*cc);
     s.cc1 = make_shared<coalescent_calculator>(*cc1);
     s.saved_row = forward_probs[curr_index];
@@ -423,6 +427,7 @@ map<double, Node *> TSP::sample_joining_nodes(int start_index, vector<double> &c
     Node *n = sample_joining_node(interval);
     joining_nodes[coordinates[x + start_index + 1]] = nullptr;
     while (true) {
+        check_stop();
         x = trace_back_helper(interval, x);
         joining_nodes[coordinates[x + start_index]] = n;
         if (x == 0) {
@@ -1362,8 +1367,7 @@ Node *TSP::sample_joining_node(Interval *interval) {
         time_log_q += cc->log_density(interval->lb, interval->ub, t);
         node_owner.push_back(new_node(t));
         n = node_owner.back().get();
-        n->set_index(counter);
-        counter += 1;
+        n->set_index(counter++);
     }
     return n;
 }

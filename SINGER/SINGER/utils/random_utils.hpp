@@ -15,9 +15,19 @@
 #include <iomanip>
 #include <fstream>
 #include <sstream>
+#include <atomic>
 
-extern std::mt19937 random_engine;
-extern std::uniform_real_distribution<> uniform_distribution;
+extern thread_local std::mt19937 random_engine;
+
+struct Stopped {};
+
+extern thread_local const std::atomic<bool> *stop_flag;
+
+inline void check_stop() {
+    if (stop_flag != nullptr and stop_flag->load(std::memory_order_relaxed)) {
+        throw Stopped();
+    }
+}
 
 double uniform_random();
 

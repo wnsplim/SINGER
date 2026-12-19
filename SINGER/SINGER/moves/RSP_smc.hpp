@@ -55,6 +55,8 @@ private:
     double lambda(double s);
 
     vector<pair<double, Node *>> events = {};
+    Node_slots slots;
+    vector<int> levels = {};
     vector<double> a_sum = {}, e_sum = {}, eg_sum = {}, g_tail = {}, e_lev = {}, g_lev = {};
     int stale = 0;
 

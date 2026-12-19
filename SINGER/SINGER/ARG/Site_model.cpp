@@ -61,9 +61,11 @@ void Site_model::set(const string &model, const vector<double> &frequencies, con
     }
     decompose();
     find_h_max();
-    memo_x.assign((size_t) 1 << memo_bits, NAN);
-    memo_T.assign((size_t) (S*S) << memo_bits, 0.0);
 }
+
+thread_local int Site_model::memo_stamp = -1;
+thread_local double Site_model::memo_x[1 << Site_model::memo_bits];
+thread_local double Site_model::memo_T[(max_states*max_states) << Site_model::memo_bits];
 
 static double stay_phi2(double lambda, double q, double x) {
     double y = (lambda + q)*x;
@@ -279,7 +281,7 @@ double Site_model::node_sum(double x1, double x2, double x3, int xu, int xl, con
     return total;
 }
 
-void Site_model::sample_path(int a, int b, double x, double P_ab, vector<pair<double, int>> &path, bool change) const {
+void Site_model::sample_path(int a, int b, double x, double P_ab, vector<pair<double, int>> &path, bool change, double first_draw) const {
     path.clear();
     if (branch_product) {
         if (a != b) {
@@ -302,7 +304,7 @@ void Site_model::sample_path(int a, int b, double x, double P_ab, vector<pair<do
                 transition_eigen(T, Pbuf);
                 P_sb = Pbuf[n*s + b];
             }
-            if (uniform_random()*P_sb < stay) {
+            if ((first and first_draw >= 0 ? first_draw : uniform_random())*P_sb < stay) {
                 return;
             }
         }

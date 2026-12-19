@@ -27,8 +27,7 @@ class Node {
     
 public:
     vector<pair<double, double>> mutation_sites = {{-1, 0}, {(double) INT_MAX, 0}};
-    vector<pair<double, double>>::iterator it = next(mutation_sites.begin());
-    
+
     int index = 0;
     
     double time = 0;
@@ -41,22 +40,12 @@ public:
 
     void add_mutation(double pos);
 
-    double get_state(double pos) {
-        if (it->first == pos) {
-            return it->second;
-        }
-        if (it->first < pos and next(it)->first > pos) {
-            return 0;
-        }
-        move_iterator(pos);
-        return it->first == pos ? it->second : 0;
+    double get_state(double pos) const {
+        auto lo = lower_bound(mutation_sites.begin(), mutation_sites.end(), pos, [](const pair<double, double> &e, double p) { return e.first < p; });
+        return lo->first == pos ? lo->second : 0;
     }
 
-    void write_state(double pos, double s);
-
     void set_site(double pos, double s);
-
-    void move_iterator(double m);
 
     vector<double> missing_sites = {};
     vector<pair<double, double>> masked_intervals = {};
@@ -77,16 +66,12 @@ public:
 
     vector<pair<int, double>> width_table = {};
 
-    size_t width_at = 0;
-
-    int flat_index = -1;
-
-    int level = 0;
-
-    double called_width(int bin, double assayed);
+    double called_width(int bin, double assayed) const;
 };
 
 shared_ptr<Node> new_node(double t);
+
+extern thread_local vector<pair<Node *, double>> *time_journal;
 
 struct compare_node {
     

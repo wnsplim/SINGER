@@ -9,6 +9,11 @@
 #include <fstream>
 #include <sstream>
 #include <set>
+#include <array>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "Sampler.hpp"
 
 static bool parse_rate(const string &value, double &rate) {
@@ -21,6 +26,161 @@ static bool parse_rate(const string &value, double &rate) {
         }
     } catch (const exception &) {}
     return false;
+}
+
+#ifdef __linux__
+static cpu_set_t cpu_list(const string &path) {
+    ifstream f(path);
+    string list, range;
+    getline(f, list);
+    stringstream ranges(list);
+    cpu_set_t s;
+    CPU_ZERO(&s);
+    while (getline(ranges, range, ',')) {
+        size_t dash = range.find('-');
+        int a = stoi(range.substr(0, dash)), b = dash == string::npos ? a : stoi(range.substr(dash + 1));
+        for (int cpu = a; cpu <= b; cpu++) {
+            CPU_SET(cpu, &s);
+        }
+    }
+    return s;
+}
+
+static int physical_cores(const cpu_set_t &s) {
+    set<string> cores;
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (CPU_ISSET(cpu, &s)) {
+            string siblings;
+            ifstream("/sys/devices/system/cpu/cpu" + to_string(cpu) + "/topology/thread_siblings_list") >> siblings;
+            cores.insert(siblings);
+        }
+    }
+    return cores.size();
+}
+
+static vector<double> busy_cpus(const vector<cpu_set_t> &nodes) {
+    auto ticks = [&]() {
+        vector<array<double, 2>> t(nodes.size(), {0, 0});
+        ifstream f("/proc/stat");
+        string line;
+        while (getline(f, line)) {
+            if (line.compare(0, 3, "cpu") != 0 or !isdigit(line[3])) {
+                continue;
+            }
+            istringstream fields(line.substr(3));
+            int cpu;
+            fields >> cpu;
+            double v, total = 0, idle = 0;
+            for (int i = 0; i < 8 and fields >> v; i++) {
+                total += v;
+                if (i == 3 or i == 4) {
+                    idle += v;
+                }
+            }
+            for (size_t k = 0; k < nodes.size(); k++) {
+                if (CPU_ISSET(cpu, &nodes[k])) {
+                    t[k][0] += total;
+                    t[k][1] += idle;
+                }
+            }
+        }
+        return t;
+    };
+    vector<array<double, 2>> a = ticks();
+    this_thread::sleep_for(chrono::milliseconds(100));
+    vector<array<double, 2>> b = ticks();
+    vector<double> busy(nodes.size());
+    for (size_t k = 0; k < nodes.size(); k++) {
+        busy[k] = CPU_COUNT(&nodes[k])*(1 - (b[k][1] - a[k][1])/(b[k][0] - a[k][0]));
+    }
+    return busy;
+}
+#endif
+
+static int keep_to_one_node(int threads) {
+#ifdef __linux__
+    if (threads == 0) {
+        return 0;
+    }
+    cpu_set_t allowed, online = cpu_list("/sys/devices/system/node/online");
+    sched_getaffinity(0, sizeof(allowed), &allowed);
+    vector<int> ids;
+    vector<cpu_set_t> whole, nodes;
+    for (int k = 0; k < CPU_SETSIZE; k++) {
+        if (!CPU_ISSET(k, &online)) {
+            continue;
+        }
+        cpu_set_t w = cpu_list("/sys/devices/system/node/node" + to_string(k) + "/cpulist"), s;
+        CPU_AND(&s, &w, &allowed);
+        if (CPU_COUNT(&s) > 0) {
+            ids.push_back(k);
+            whole.push_back(w);
+            nodes.push_back(s);
+        }
+    }
+    if (nodes.empty()) {
+        ids = {0};
+        nodes = {allowed};
+    }
+    size_t k = 0;
+    if (nodes.size() > 1) {
+        const char *path = "/tmp/singer_num_cores.lock";
+        int lock = open(path, O_RDONLY);
+        if (lock < 0) {
+            lock = open(path, O_RDONLY | O_CREAT, 0666);
+            fchmod(lock, 0666);
+        }
+        if (flock(lock, LOCK_EX) != 0) {
+            cerr << "Warning: the lock " << path << " could not be taken, so the node is chosen without it. " << endl;
+        }
+        string own;
+        ifstream("/proc/self/comm") >> own;
+        vector<int> used(nodes.size(), 0);
+        error_code ec;
+        for (auto it = filesystem::directory_iterator("/proc", ec); it != filesystem::directory_iterator(); it.increment(ec)) {
+            string pid = it->path().filename();
+            if (!isdigit(pid[0]) or stoi(pid) == getpid()) {
+                continue;
+            }
+            string comm, arg;
+            ifstream(it->path() / "comm") >> comm;
+            if (comm != own) {
+                continue;
+            }
+            int other = 0;
+            ifstream cmdline(it->path() / "cmdline");
+            for (bool next = false; getline(cmdline, arg, '\0'); next = arg == "-num_cores") {
+                if (next) {
+                    other = atoi(arg.c_str());
+                }
+            }
+            cpu_set_t s, in;
+            if (other < 2 or sched_getaffinity(stoi(pid), sizeof(s), &s) != 0) {
+                continue;
+            }
+            for (size_t j = 0; j < nodes.size(); j++) {
+                CPU_AND(&in, &s, &whole[j]);
+                if (CPU_EQUAL(&in, &s)) {
+                    used[j] += min(other, CPU_COUNT(&nodes[j]));
+                }
+            }
+        }
+        vector<double> busy = busy_cpus(nodes);
+        vector<pair<int, double>> load(nodes.size());
+        for (size_t j = 0; j < nodes.size(); j++) {
+            load[j] = {-max(physical_cores(nodes[j]) - used[j], 0), busy[j]};
+        }
+        k = min_element(load.begin(), load.end()) - load.begin();
+        sched_setaffinity(0, sizeof(nodes[k]), &nodes[k]);
+        close(lock);
+    }
+    int cpus = CPU_COUNT(&nodes[k]);
+    if (threads > cpus) {
+        cout << "Node " << ids[k] << " has " << cpus << " CPUs, so " << cpus << " cores are used in place of " << threads << "." << endl;
+        return cpus;
+    }
+#endif
+    return threads;
 }
 
 int main(int argc, const char * argv[]) {
@@ -58,6 +218,7 @@ int main(int argc, const char * argv[]) {
     double epsilon_psmc = 1.0/5;
     int ploidy = 2;
     int seed = 42;
+    int threads = 0;
     bool seed_given = false;
     vector<string> args(argv + 1, argv + argc);
     vector<pair<string, string>> given;
@@ -75,7 +236,7 @@ int main(int argc, const char * argv[]) {
             output_prefix = g.second;
         }
     }
-    set<string> ckp_skip = {"-resume", "-n", "-seed", "-output"};
+    set<string> ckp_skip = {"-resume", "-n", "-seed", "-output", "-num_cores"};
     if (resume and !output_prefix.empty()) {
         ifstream ckp(output_prefix + ".ckp");
         if (!ckp.good()) {
@@ -426,6 +587,25 @@ int main(int argc, const char * argv[]) {
             }
             augment = true;
         }
+        else if (arg == "-num_cores") {
+            if (i + 1 >= n_args || args[i+1][0] == '-') {
+                cerr << "Error: -num_cores flag expects a number. " << endl;
+                exit(1);
+            }
+            try {
+                threads = stoi(args[++i]);
+            } catch (...) {
+                cerr << "Error: -num_cores flag expects a number. " << endl;
+                exit(1);
+            }
+            if (threads < 1) {
+                cerr << "Error: -num_cores must be at least 1. " << endl;
+                exit(1);
+            }
+            if (threads == 1) {
+                threads = 0;
+            }
+        }
         else if (arg == "-pruning") {
             if (i + 1 < n_args && args[i+1][0] != '-') {
                 cerr << "Error: -pruning flag doesn't take any value. " << endl;
@@ -603,6 +783,8 @@ int main(int argc, const char * argv[]) {
         }
     }
     augment = four_state and !pruning and gamma_k <= 1;
+    sampler.round_updates = thin_log > 0 ? thin_log : max(1, (int) round(spacing/100.0));
+    sampler.threads = keep_to_one_node(threads);
     sampler.Ne = ploidy*Ne;
     sampler.recomb_rate = r*sampler.Ne;
     sampler.mut_rate = m*sampler.Ne;

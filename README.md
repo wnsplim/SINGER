@@ -80,7 +80,7 @@ The optional flags include:
 |**-blocks**|optional|see [Running SINGER for a long chromosome](#running-singer-for-a-long-chromosome)|
 |**-convert_step**|optional|see [Converting to tskit](#converting-to-tskit)|
 |**-parallel_chains**|optional|the number of independent chains, default at 1, see [Running parallel chains](#running-parallel-chains)|
-|**-num_cores**|optional|the number of SINGER runs at the same time, default at 1|
+|**-num_cores**|optional|the number of cores, default at 1|
 |**-resume**|optional|resume the interrupted run with the same `-output`. `-n` is the total number of posterior samples: the run continues from its last sample until `-n` samples exist. All other settings, including `-thin`, must match the original run.|
 
 The output files will be:
@@ -123,18 +123,25 @@ tsk_2    8000
 
 ### Running SINGER for a long chromosome
 
-Often people would like to run the ARG inference method for the entire chromosome (or even the entire genome). For this, `singer_master` cuts the region into blocks, runs SINGER on each block, and runs several blocks at the same time in parallel. Give the block length in Mb with `-blocks`. A last block shorter than 30% of this length will be merged with the nearest block:
+Often one would like to run the ARG inference method for the entire chromosome (or even the entire genome). By default, a single SINGER run covers the entire region. Give the number of cores with `-num_cores`:
 
 ```
 path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file
--start 0 -end 50e6 -blocks 5 -num_cores 10
+-start 0 -end 50e6 -num_cores 32
+```
+
+A single SINGER run can utilize at most the cores of one processor socket, as it runs slower across sockets. To use more cores, cut the region into blocks with `-blocks`, which takes the block length in Mb. `singer_master` runs SINGER on each block and runs several blocks at the same time, and the blocks share the cores. Note that ARG is then cut at the block borders. A last block shorter than 30% of the block length will be merged with the nearest block:
+
+```
+path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file
+-start 0 -end 50e6 -blocks 5 -num_cores 64
 ```
 
 Or give your own blocks in a file with `-blocks`:
 
 ```
 path_to_singer/singer_master -m 1.25e-8 -input input.vcf.gz -output prefix_of_output_file
--start 0 -end 50e6 -blocks blocks.txt -num_cores 10
+-start 0 -end 50e6 -blocks blocks.txt -num_cores 64
 ```
 
 Each line of the block file is one block: its left and its right position, in the chromosome positions of the VCF, as in a rate map. The lines are sorted, the blocks do not overlap, and all blocks are between `-start` and `-end`. Gaps between the blocks are allowed. For example, these blocks leave out a region from 18 Mb to 22 Mb:
@@ -148,7 +155,7 @@ Each line of the block file is one block: its left and its right position, in th
 
 Block `b` (counted from 0, in the order of the blocks) writes the output files of a SINGER run with the prefix `prefix_of_output_file_block{b}`, and its console output to `prefix_of_output_file_block{b}.out`. It runs with the seed `-seed` + `b`. In a file name such as `prefix_of_output_file_block{b}_{i}.bin`, `b` is the block index and `i` is the sample index; the converted `prefix_of_output_file_{i}.trees` is sample `i` of the whole region. A block that holds no VCF record is skipped. Without `-Ne`, `singer_master` estimates Ne one time from the diversity of all the blocks that run, with the masks applied, and gives this value to every block. All the other flags apply to every block.
 
-The file `prefix_of_output_file.blocks` lists the region and the blocks that ran. The first line has the start and the end of the region. Each other line is one block: its index, its left position and its right position. For the first command above, when the block from 15 Mb to 20 Mb holds no VCF record:
+The file `prefix_of_output_file.blocks` lists the region and the blocks. The first line has the start and the end of the region. Each other line is one block: its index, its left position and its right position. For the command with `-blocks 5` above, when the block from 15 Mb to 20 Mb holds no VCF record:
 
 ```
 0.0	50000000.0

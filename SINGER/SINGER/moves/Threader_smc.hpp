@@ -64,9 +64,6 @@ public:
     Node *query_leaf = nullptr;
     Node *removed_upper = nullptr;
     Node *joined_upper = nullptr;
-    vector<vector<Msg>> full_in = {};
-    vector<double> full_empty = {};
-    vector<int> full_stamp = {};
     vector<vector<Msg>> next_in = {};
     vector<int> slot_site = {};
     map<double, Branch> new_joining_branches = {};
@@ -75,8 +72,8 @@ public:
     Tree tree_lo;
     Tree tsp_tree;
     RSP_smc tsp_rsp;
-    ARG new_arg;
-    ARG old_arg;
+    vector<pair<double, bool>> new_passed = {};
+    vector<pair<double, bool>> old_passed = {};
     int resume_index = -1;
     vector<char> splits = {};
     map<double, Branch>::iterator resume_join_it;
@@ -124,7 +121,7 @@ public:
 
     double cut_ratio(ARG &a);
 
-    double log_passed(ARG &a, ARG &full);
+    double log_passed(ARG &a, vector<pair<double, bool>> &records);
 
     double exact_acceptance_ratio(ARG &a);
 

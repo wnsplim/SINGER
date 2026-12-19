@@ -12,6 +12,7 @@
 #include <math.h>
 #include <map>
 #include <unordered_map>
+#include <atomic>
 #include "random_utils.hpp"
 #include "Branch.hpp"
 #include "Recombination.hpp"
@@ -46,6 +47,33 @@ public:
 
     double prior_likelihood();
 
+};
+
+struct Node_slots {
+    vector<Node *> keys = {};
+    vector<int> values = {};
+    int shift = 64;
+
+    void reset(int n) {
+        shift = 32 + __builtin_clz(max(2*n, 2) - 1);
+        keys.assign((size_t) 1 << (64 - shift), nullptr);
+        values.assign(keys.size(), -1);
+    }
+
+    size_t slot(Node *n) const {
+        size_t h = (size_t) (((uintptr_t) n*0x9E3779B97F4A7C15ULL) >> shift);
+        while (keys[h] != n and keys[h] != nullptr) {
+            h = (h + 1) & (keys.size() - 1);
+        }
+        return h;
+    }
+
+    void insert(Node *n, int v) {
+        size_t h = slot(n);
+        keys[h] = n;
+        values[h] = v;
+    }
+    int find(Node *n) const { return values[slot(n)]; }
 };
 
 class Flat_tree {

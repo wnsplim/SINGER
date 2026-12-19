@@ -18,7 +18,47 @@
 #include <array>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <functional>
+#include <mutex>
+#include <atomic>
+#include <utility>
+
+template <class C> class Shared {
+
+public:
+
+    shared_ptr<C> p = make_shared<C>();
+
+    Shared() {}
+
+    Shared(const C &c) : p(make_shared<C>(c)) {}
+
+    Shared &operator=(const C &c) {
+        p = make_shared<C>(c);
+        return *this;
+    }
+
+    operator C &() { return *p; }
+    operator const C &() const { return *p; }
+    template <class K> decltype(auto) operator[](const K &k) { return (*p)[k]; }
+    template <class K> decltype(auto) operator[](const K &k) const { return as_const(*p)[k]; }
+    auto begin() { return p->begin(); }
+    auto end() { return p->end(); }
+    auto begin() const { return as_const(*p).begin(); }
+    auto end() const { return as_const(*p).end(); }
+    size_t size() const { return p->size(); }
+    bool empty() const { return p->empty(); }
+    decltype(auto) front() const { return as_const(*p).front(); }
+    void push_back(const typename C::value_type &v) { p->push_back(v); }
+    template <class... A> decltype(auto) insert(A &&...a) { return p->insert(std::forward<A>(a)...); }
+    template <class... A> void assign(A &&...a) { p->assign(std::forward<A>(a)...); }
+    template <class... A> void resize(A &&...a) { p->resize(std::forward<A>(a)...); }
+    void clear() { p->clear(); }
+    template <class K> auto lower_bound(const K &k) const { return as_const(*p).lower_bound(k); }
+    template <class K> auto find(const K &k) const { return as_const(*p).find(k); }
+    template <class K> size_t count(const K &k) const { return p->count(k); }
+};
 
 typedef array<double, max_states> Msg;
 
@@ -84,6 +124,32 @@ struct Mutation_row {
     double time;
 };
 
+struct Site {
+    vector<char> leaf = {};
+    vector<pair<Node *, char>> inner = {};
+    vector<Mutation_row> rows = {};
+    double rate = 0;
+
+    int state(Node *n) const {
+        if (n->is_sample) {
+            return leaf[n->index];
+        }
+        auto it = lower_bound(inner.begin(), inner.end(), n, [](const pair<Node *, char> &e, Node *m) { return e.first < m; });
+        return it != inner.end() and it->first == n ? it->second : 0;
+    }
+
+    void set(Node *n, int s);
+};
+
+struct Site_table {
+    vector<Site> sites = {};
+    vector<map<double, Site>> bins = {};
+    vector<vector<pair<double, int>>> exception_sites = {};
+    vector<vector<Msg>> full_in = {};
+    vector<double> full_empty = {};
+    vector<int> full_stamp = {};
+};
+
 struct Cell_row {
     double pos;
     int leaf[2];
@@ -116,16 +182,23 @@ struct Bin_gaps {
     double all_count = 0;
 };
 
+struct Gap_table {
+    mutex m;
+    atomic<size_t> size{0};
+    vector<Bin_gaps> bins = {};
+};
+
 struct Tree_order {
     vector<double> times = {};
     vector<int> up = {};
     vector<vector<int>> children = {};
     int top = -1;
     vector<int> leaf = {};
+    Node_slots slots;
 
     void assign(const Flat_tree &flat, Node *root_node);
 
-    int index_of(const Flat_tree &flat, Node *n) const;
+    int index_of(Node *n) const { return n->is_sample ? leaf[n->index] : slots.find(n); }
 };
 
 inline double masked_sum(const double *row, unsigned mask) {
@@ -226,6 +299,13 @@ struct History_statistics {
 
 const double *edge_transitions(const Site_model &model, const Flat_tree &flat, double unit, const Peel &p);
 
+struct Walk_part {
+    double lo = 0;
+    double hi = 0;
+    map<double, Recombination>::iterator first;
+    Flat_tree flat;
+};
+
 class ARG {
     
 public:
@@ -236,28 +316,34 @@ public:
     Node *cut_node = nullptr;
     Node_ptr cut_node_owner = nullptr;
     double cut_time = 0;
-    set<double> mutation_sites = {};
-    map<double, vector<Mutation_row>> mutations = {};
+    Shared<set<double>> mutation_sites;
+    shared_ptr<Site_table> site_table = make_shared<Site_table>();
+    Site &site_of(double pos);
+    int site_bin = 0;
+    void fill_sites(const vector<Node *> &leaves);
+    void for_sites(const function<void(double, Site &)> &f);
+    map<double, vector<Mutation_row>> history_rows();
     map<double, Recombination> recombinations = {};
     int bin_num = 0;
     double penalty = 1;
     double ancestral_prob = 0.5;
     Site_model model;
     bool augment = false;
-    vector<vector<pair<double, int>>> exception_sites = {};
-    vector<char> column_base = {};
+    Shared<vector<char>> column_base;
     bool unknown_base() const { return column_base.empty() and model.states > 2; }
     bool any_missing = false;
-    vector<double> unassayed_sites = {};
+    Shared<vector<double>> unassayed_sites;
     double sequence_length = 0;
-    vector<double> coordinates = {};
-    vector<double> rhos = {};
-    vector<double> thetas = {};
+    Shared<vector<double>> coordinates;
+    Shared<vector<double>> rhos;
+    Shared<vector<double>> thetas;
     vector<Node_ptr> node_owner = {};
     vector<Node_ptr> dead_nodes = {};
     vector<Node *> node_list = {};
     int num_samples = 0;
     void release_dead_nodes();
+    void release_dead_nodes(vector<unordered_set<Node *>> &found);
+    static void keep_records(const map<double, Recombination> &records, const map<double, Tree> &trees, unordered_set<Node *> &live);
     set<Node *, compare_node> sample_nodes = {};
     set<Node *, compare_node> node_set = {};
     map<double, Branch> joining_branches = {};
@@ -271,6 +357,10 @@ public:
     Branch left_branch;
     Branch right_branch;
     static double span_hmm;
+    double window_lo = 0;
+    double window_hi = INT_MAX;
+    int edge = 0;
+    double stretch = 0;
 
     ARG();
     
@@ -304,8 +394,6 @@ public:
 
     void rebuild_anchors();
 
-    void window_copy_into(ARG &c, double lo_pos);
-    
     Node *get_query_node_at(double x);
 
     static double stop_prob(int n);
@@ -337,17 +425,19 @@ public:
 
     tuple<double, Branch, double> sample_uniform_cut();
 
-    vector<Genotype_likelihood> genotype_likelihoods = {};
+    Shared<vector<Genotype_likelihood>> genotype_likelihoods;
 
-    unordered_map<Node *, vector<int>> leaf_entries = {};
+    Shared<unordered_map<Node *, vector<int>>> leaf_entries;
 
     void index_genotype_likelihoods();
 
     void index_missing(const vector<Node *> &leaves);
 
-    vector<pair<double, int>> site_list = {};
+    Shared<vector<pair<double, int>>> site_list;
 
     vector<pair<double, int>>::iterator site_at(double x);
+
+    void size_messages();
 
     pair<const int *, const int *> entries_in(Node *leaf, double x, double y) const;
 
@@ -359,8 +449,8 @@ public:
 
     int cell_code(const Genotype_likelihood &g, int h) const { return model.branch_product ? h : g.base[h]; }
 
-    int cell_allele(const Genotype_likelihood &g, Node *leaf, double pos) const {
-        int s = (int) leaf->get_state(pos);
+    int cell_allele(const Genotype_likelihood &g, Node *leaf, double pos) {
+        int s = site_of(pos).state(leaf);
         return model.branch_product ? s : (int) (find(g.base, g.base + g.alleles, s) - g.base);
     }
 
@@ -390,13 +480,15 @@ public:
 
     void draw_site_states(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Peel &p, vector<int> &state, int &category, int base = -1, const vector<char> *forced_missing = nullptr);
 
-    int node_state(Node *n, double pos) { return __builtin_ctz((unsigned) n->get_state(pos)); }
+    int node_state(const Site &s, Node *n) const { return __builtin_ctz((unsigned) s.state(n)); }
+
+    int node_state(Node *n, double pos) { return node_state(site_of(pos), n); }
 
     int exception_base(int bin, double pos) const;
 
     void column_below(const Flat_tree &flat, const Tree_order &t, double pos, const vector<char> *forced, vector<int> &below);
 
-    unsigned query_mask(Node *query, const vector<int> &below, double pos, int base);
+    unsigned query_mask(const Tree_order &t, Node *query, const vector<int> &below, double pos, int base);
 
     Join_case join_case(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, const Branch &b, double time, Node *query, bool query_data, double unit);
 
@@ -428,17 +520,19 @@ public:
 
     void pattern_weights(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, double unit, array<double, max_states> &w) const;
 
-    map<double, double> site_rate = {};
+    map<double, double> read_rates = {};
 
-    vector<tuple<double, bool, double>> rate_journal = {};
+    vector<pair<double, double>> rate_journal = {};
 
-    double column_rate(double pos) const { return model.continuous_gamma() ? site_rate.at(pos) : 1.0; }
+    double column_rate(double pos) { return model.continuous_gamma() ? site_of(pos).rate : 1.0; }
 
     void journal_rate(double pos, double v, bool keep);
 
     int forced_size() const;
 
     void pattern_groups(int bin, int n, vector<Pattern_group> &out);
+
+    void pattern_groups(int bin, int n, vector<Pattern_group> &out, vector<char> &forced);
 
     void history_site(const Flat_tree &flat, const Tree_order &t, double unit, double pos, Node *query, Site_messages &s, const Msg *weights = nullptr);
 
@@ -452,11 +546,11 @@ public:
 
     void pattern_fill(const Flat_tree &flat, const Tree_order &t, double unit, const vector<int> &below, Node *query, Site_messages &s);
 
-    vector<tuple<double, bool, vector<Mutation_row>>> row_journal = {};
+    vector<pair<double, vector<Mutation_row>>> row_journal = {};
     unordered_map<double, int> row_journaled = {};
     vector<tuple<Node *, double, double>> history_journal = {};
     vector<pair<int, vector<pair<double, int>>>> exception_journal = {};
-    vector<char> exception_journaled = {};
+    unordered_set<int> exception_journaled = {};
     vector<int> history_below = {};
     vector<char> history_main = {};
     vector<char> history_forced = {};
@@ -476,7 +570,7 @@ public:
 
     void attach_histories(map<double, Branch> &joins, map<double, Branch> &added);
 
-    void redraw_histories(map<double, vector<Mutation_row>> &out, bool state);
+    void redraw_histories();
 
     void history_statistics(History_statistics &st);
 
@@ -506,6 +600,14 @@ public:
 
     void draw_states(const Flat_tree &flat, const Tree_order &t, double unit, const Peel &p, vector<int> &state);
 
+    size_t draw_table_size(int nb) const { return (size_t) (2*model.states*model.states + 2*model.states)*nb + model.states + 1; }
+
+    void draw_table(const Flat_tree &flat, const Tree_order &t, double unit, const Peel &p, double *table);
+
+    void draw_from_table(const double *table, int nb, const Tree_order &t, vector<int> &state);
+
+    void path_from_table(const double *table, int nb, int k, int a, int b, double x, vector<pair<double, int>> &path);
+
     void resample_site(const Flat_tree &flat, const Tree_order &t, int bin, double pos, size_t e, size_t f, Node *only, Peel &p);
 
     void resample_entries(Node *leaf, double x, double y);
@@ -520,26 +622,48 @@ public:
 
     void draw_mutations(const function<double(Node *)> *time_of, map<double, vector<Mutation_row>> &out, bool state);
 
-    map<double, pair<vector<double>, vector<char>>> stored_counts = {};
-    const function<double(Node *)> *stored_time = nullptr;
-    bool counts_stored = false;
-
     vector<tuple<int, int, double, double>> branch_rows();
 
-    void informed_edges(const function<void(Node *, Node *, double, double)> &add);
+    int threads = 1;
 
-    void expected_counts(const function<double(Node *)> *time_of, const function<void(Node *, Node *, double)> &add, vector<double> *expected, const vector<tuple<int, int, double, double>> *rows);
+    function<void(int, const function<void(int, int)> &)> parallel = [](int n, const function<void(int, int)> &f) {
+        for (int i = 0; i < n; i++) {
+            f(0, i);
+        }
+    };
 
-    void mapping_counts(const function<double(Node *)> *time_of, vector<double> &expected, vector<double> &informed_bases);
+    vector<Walk_part> walk_parts(int count = 0);
 
-    vector<double> assayed = {};
-    vector<pair<double, double>> masked = {};
+    int owner(int key, int keys) const { return (int) ((long long) key*threads/keys); }
+
+    void build_gaps();
+
+    int fine_parts() const { return 128*threads; }
+
+    int wave_parts() const { return 4*threads; }
+
+    int fold_wave_parts() const { return 2*threads; }
+
+    void in_waves(int count, const function<void(int, int, Walk_part &)> &work, const function<void()> &flush, int folds = 0, const function<void(int, int)> &fold = nullptr);
+
+    void informed_edges(int count, const function<void(int, int, double, Node *, Node *, double, double)> &add, const function<void()> &flush, int folds = 0, const function<void(int, int)> &fold = nullptr);
+
+    void informed_edges(Walk_part &w, const vector<pair<double, double>> &global, const function<void(Node *, Node *, double, double)> &add);
+
+    void expected_counts(Walk_part &w, const function<double(Node *)> *time_of, const function<void(int, int, Node *, Node *, double, double, double)> &add);
+
+    void expected_counts(int count, const function<double(Node *)> *time_of, const function<void(int, int, double, int, int, Node *, Node *, double, double, double)> &add, const function<void()> &flush, int folds = 0, const function<void(int, int)> &fold = nullptr);
+
+    void mapping_counts(const function<double(Node *)> *time_of, const vector<tuple<int, int, double, double>> &rows, const map<double, vector<Mutation_row>> &draws, vector<double> &expected, vector<double> &informed_bases);
+
+    Shared<vector<double>> assayed;
+    Shared<vector<pair<double, double>>> masked;
 
     void compute_assayed();
 
     void clear_remove_info();
 
-    double corrected_smc_prior(map<double, Branch> &lineage, int lo, int hi, double p, const Tree &tree_p);
+    double corrected_smc_prior(map<double, Branch> &joining, map<double, Branch> &lineage, int lo, int hi, double p, const Tree &tree_p, vector<pair<double, bool>> &passed);
 
     Flat_tree likelihood_tree;
 
@@ -555,7 +679,7 @@ public:
 
     double mutation_log_likelihood(map<double, Branch> &lineage, double x, double y, double p, const Tree &tree_p);
 
-    mutable vector<Bin_gaps> bin_gaps = {};
+    shared_ptr<Gap_table> gap_table = make_shared<Gap_table>();
 
     const Bin_gaps &gaps_of(int bin) const;
 
@@ -565,7 +689,7 @@ public:
 
     bool check_disjoint_nodes(double x, double y);
 
-    void new_recombination(double pos, Branch prev_added_branch, Branch prev_joining_branch, Branch next_added_branch, Branch next_joining_branch);
+    Recombination new_recombination(double pos, Branch prev_added_branch, Branch prev_joining_branch, Branch next_added_branch, Branch next_joining_branch);
 
     void remove_empty_recombinations();
 
@@ -575,7 +699,7 @@ public:
 
     vector<Cell_row> cell_rows();
 
-    void write_sample(string filename, const vector<Cell_row> &cells, const vector<double> &rescaled, const map<double, vector<Mutation_row>> &draws, const vector<double> &expected, const vector<double> &informed_bases);
+    void write_sample(string filename, const vector<Cell_row> &cells, const vector<double> &rescaled, const map<double, vector<Mutation_row>> &draws, const vector<tuple<int, int, double, double>> &rows, const vector<double> &expected, const vector<double> &informed_bases);
 
     void read_nodes(const vector<double> &times);
 

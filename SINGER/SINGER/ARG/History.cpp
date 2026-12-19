@@ -5,6 +5,7 @@
 
 #include "ARG.hpp"
 #include "Data_reader.hpp"
+#include <thread>
 
 static int draw_from(const double *w, int n) {
     double total = 0;
@@ -38,7 +39,7 @@ static bool is_root_row(const Mutation_row &r) {
 }
 
 int ARG::exception_base(int bin, double pos) const {
-    const vector<pair<double, int>> &v = exception_sites[bin];
+    const vector<pair<double, int>> &v = site_table->exception_sites[bin];
     auto it = lower_bound(v.begin(), v.end(), make_pair(pos, -1));
     return it != v.end() and it->first == pos ? it->second : -1;
 }
@@ -58,14 +59,14 @@ void ARG::column_below(const Flat_tree &flat, const Tree_order &t, double pos, c
     }
 }
 
-unsigned ARG::query_mask(Node *query, const vector<int> &below, double pos, int base) {
+unsigned ARG::query_mask(const Tree_order &t, Node *query, const vector<int> &below, double pos, int base) {
     if (query->is_sample) {
         if (any_missing and query->has_missing() and query->missing_at(Node::site_index(pos), pos)) {
             return 0;
         }
-        return base >= 0 ? 1u << base : (unsigned) query->get_state(pos);
+        return base >= 0 ? 1u << base : (unsigned) site_of(pos).state(query);
     }
-    return below[query->flat_index] > 0 ? (unsigned) query->get_state(pos) : 0u;
+    return below[t.index_of(query)] > 0 ? (unsigned) site_of(pos).state(query) : 0u;
 }
 
 Join_case ARG::join_case(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, const Branch &b, double time, Node *query, bool query_data, double unit) {
@@ -76,7 +77,7 @@ Join_case ARG::join_case(const Flat_tree &flat, const Tree_order &t, const vecto
     Node *top = flat.parents[t.top].first;
     if (top_branch) {
         c.kind = ROOT;
-    } else if (below[b.lower_node->flat_index] > 0) {
+    } else if (below[t.index_of(b.lower_node)] > 0) {
         c.kind = E1;
     } else {
         c.kind = E2;
@@ -89,10 +90,10 @@ Join_case ARG::join_case(const Flat_tree &flat, const Tree_order &t, const vecto
         c.anchor = t.top;
         c.length = query_data ? unit*(2*time - top->time - t_d) : unit*(time - top->time);
     } else if (c.kind == E1) {
-        c.anchor = b.lower_node->flat_index;
+        c.anchor = t.index_of(b.lower_node);
         c.length = unit*(time - t_d);
     } else {
-        int w = t.up[b.lower_node->flat_index];
+        int w = t.up[t.index_of(b.lower_node)];
         while (below[w] == 0) {
             w = t.up[w];
         }
@@ -142,9 +143,10 @@ double ARG::node_weights(const Branch &b, double time, double t_d, int xu, int x
 }
 
 bool ARG::all_same_state(const Flat_tree &flat, const vector<int> &below, double pos, int base) {
+    const Site &s = site_of(pos);
     for (int k = 0; k < (int) flat.parents.size(); k++) {
         Node *n = flat.parents[k].first;
-        if (below[k] > 0 and !n->is_sample and node_state(n, pos) != base) {
+        if (below[k] > 0 and !n->is_sample and node_state(s, n) != base) {
             return false;
         }
     }
@@ -303,6 +305,10 @@ int ARG::forced_size() const {
 }
 
 void ARG::pattern_groups(int bin, int n, vector<Pattern_group> &out) {
+    pattern_groups(bin, n, out, history_forced);
+}
+
+void ARG::pattern_groups(int bin, int n, vector<Pattern_group> &out, vector<char> &forced) {
     const Bin_gaps &g = gaps_of(bin);
     double x0 = coordinates[bin], x1 = coordinates[bin + 1];
     out.resize(1);
@@ -310,7 +316,6 @@ void ARG::pattern_groups(int bin, int n, vector<Pattern_group> &out) {
     out[0].ranges.clear();
     out[0].count = g.all_bases;
     out[0].unknown = g.all_count;
-    vector<char> &forced = history_forced;
     forced.assign(n, 0);
     int gaps = 0;
     size_t used = 1;
@@ -349,7 +354,7 @@ void ARG::pattern_groups(int bin, int n, vector<Pattern_group> &out) {
     }
     segment(prev, x1, g.tail, g.tail_bases);
     out.resize(used);
-    for (auto &[x, b] : exception_sites[bin]) {
+    for (auto &[x, b] : site_table->exception_sites[bin]) {
         size_t j = 1;
         while (j < out.size() and !(out[j].ranges[0].first <= x and x < out[j].ranges[0].second)) {
             j++;
@@ -364,7 +369,7 @@ void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, 
     vector<int> &below = history_below;
     column_below(flat, t, pos, nullptr, below);
     int base = exception_base(get_index(pos), pos);
-    unsigned mask = query_mask(query, below, pos, base);
+    unsigned mask = query_mask(t, query, below, pos, base);
     s.silent = mask == 0;
     if (s.silent) {
         return;
@@ -392,12 +397,13 @@ void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, 
         fill(s.fixed.begin(), s.fixed.end(), v);
         return;
     }
+    const Site &site = site_of(pos);
     s.rate = column_rate(pos);
     double u = unit*s.rate;
     vector<double> lowest(nb, numeric_limits<double>::infinity());
     int top_state = -1;
-    for (const Mutation_row &r : mutations.at(pos)) {
-        int k = r.branch.lower_node->flat_index;
+    for (const Mutation_row &r : site.rows) {
+        int k = t.index_of(r.branch.lower_node);
         if (is_root_row(r)) {
             top_state = r.state;
         } else if (r.time < lowest[k]) {
@@ -423,7 +429,7 @@ void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, 
             s.upper_state[k] = (signed char) top_state;
         } else if (below[k] > 0) {
             s.kind[k] = E1;
-            s.upper_state[k] = (signed char) node_state(flat.parents[k].second, pos);
+            s.upper_state[k] = (signed char) node_state(site, flat.parents[k].second);
             if (s.lower_state[k] < 0) {
                 s.lower_state[k] = s.upper_state[k];
             }
@@ -434,14 +440,14 @@ void ARG::history_site(const Flat_tree &flat, const Tree_order &t, double unit, 
                 w = t.up[w];
             }
             Node *n = flat.parents[w].first;
-            s.fixed[k] = model.transition_dot(u*(n->time - t_d), node_state(n, pos), s.nu.data());
+            s.fixed[k] = model.transition_dot(u*(n->time - t_d), node_state(site, n), s.nu.data());
         }
     }
 }
 
 void ARG::history_cell_site(const Flat_tree &flat, const Tree_order &t, double unit, const Genotype_likelihood &g, Node *query, Site_messages &s) {
     int j = g.leaves[0] == query ? 0 : 1, A = g.alleles, S = model.states;
-    int kp = t.index_of(flat, g.leaves[1 - j]);
+    int kp = t.index_of(g.leaves[1 - j]);
     double T[max_states*max_states];
     s.alt.resize(A - 1);
     for (int h = 0; h < A; h++) {
@@ -465,11 +471,11 @@ void ARG::history_cell_site(const Flat_tree &flat, const Tree_order &t, double u
 void ARG::cell_join_weights(const Flat_tree &flat, const Tree_order &t, const vector<int> &below, const Genotype_likelihood &g, Node *query, const Branch &br, double time, double u, double *w) {
     int j = g.leaves[0] == query ? 0 : 1, A = g.alleles, S = model.states;
     Node *partner = g.leaves[1 - j];
-    int kp = t.index_of(flat, partner);
+    int kp = t.index_of(partner);
     double T[max_states*max_states], w4[max_states];
     model.transition(u*flat.lengths[kp], T);
     int sp = node_state(flat.parents[kp].second, g.pos);
-    const vector<Mutation_row> &rows = mutations.at(g.pos);
+    const vector<Mutation_row> &rows = site_of(g.pos).rows;
     Join_case c = join_case(flat, t, below, br, time, query, true, u);
     bool on_partner = c.kind == E1 and br.lower_node == partner;
     int xu = c.kind == E1 ? node_state(br.upper_node, g.pos) : -1;
@@ -547,14 +553,15 @@ void ARG::draw_cells(map<double, Branch> &joins, map<double, Branch> &added, dou
             }
             int j = g.leaves[0] == query ? 0 : 1;
             Node *partner = g.leaves[1 - j];
-            query->write_state(pos, g.base[cell_allele_of(g, c, j)]);
-            partner->write_state(pos, g.base[cell_allele_of(g, c, 1 - j)]);
-            int kp = t.index_of(flat, partner), b = count_index(g.base[cell_allele_of(g, c, 1 - j)]);
+            Site &site = site_of(pos);
+            site.set(query, g.base[cell_allele_of(g, c, j)]);
+            site.set(partner, g.base[cell_allele_of(g, c, 1 - j)]);
+            int kp = t.index_of(partner), b = count_index(g.base[cell_allele_of(g, c, 1 - j)]);
             Node *up = flat.parents[kp].second;
-            int sp = node_state(up, pos);
+            int sp = node_state(site, up);
             model.transition(u*flat.lengths[kp], T);
             Branch pb(partner, up);
-            vector<Mutation_row> &rows = mutations.at(pos);
+            vector<Mutation_row> &rows = site.rows;
             rows.erase(remove_if(rows.begin(), rows.end(), [&](const Mutation_row &m) { return m.branch == pb; }), rows.end());
             model.sample_path(sp, b, u*flat.lengths[kp], T[S*sp + b], path);
             for (auto &[tau, state] : path) {
@@ -567,7 +574,7 @@ void ARG::draw_cells(map<double, Branch> &joins, map<double, Branch> &added, dou
 void ARG::history_pattern(const Flat_tree &flat, const Tree_order &t, double unit, const vector<char> &forced, Node *query, Site_messages &s) {
     vector<int> &below = history_below;
     column_below(flat, t, 0.0, &forced, below);
-    s.silent = query->is_sample ? (bool) forced[query->index] : below[query->flat_index] == 0;
+    s.silent = query->is_sample ? (bool) forced[query->index] : below[t.index_of(query)] == 0;
     if (s.silent) {
         return;
     }
@@ -640,76 +647,51 @@ void ARG::pattern_fill(const Flat_tree &flat, const Tree_order &t, double unit, 
 }
 
 vector<Mutation_row> &ARG::journal_rows(double pos) {
+    vector<Mutation_row> &rows = site_of(pos).rows;
     if (row_journaled.emplace(pos, 1).second) {
-        auto it = mutations.find(pos);
-        bool existed = it != mutations.end();
-        row_journal.push_back({pos, existed, existed ? it->second : vector<Mutation_row>{}});
+        row_journal.push_back({pos, rows});
     }
-    return mutations[pos];
+    return rows;
 }
 
 void ARG::journal_state(Node *n, double pos, int s) {
-    history_journal.push_back({n, pos, n->get_state(pos)});
-    if (s < 0) {
-        n->write_state(pos, 0);
-    } else {
-        n->set_site(pos, 1 << s);
-    }
+    Site &site = site_of(pos);
+    history_journal.push_back({n, pos, site.state(n)});
+    site.set(n, s < 0 ? 0 : 1 << s);
 }
 
 void ARG::journal_rate(double pos, double v, bool keep) {
-    auto it = site_rate.find(pos);
-    bool existed = it != site_rate.end();
-    rate_journal.push_back({pos, existed, existed ? it->second : 0.0});
-    if (keep) {
-        site_rate[pos] = v;
-    } else {
-        site_rate.erase(it);
-    }
+    double &rate = site_of(pos).rate;
+    rate_journal.push_back({pos, rate});
+    rate = keep ? v : 0.0;
 }
 
 vector<pair<double, int>> &ARG::journal_exceptions(int bin) {
-    if (!exception_journaled[bin]) {
-        exception_journaled[bin] = 1;
-        exception_journal.push_back({bin, exception_sites[bin]});
+    if (exception_journaled.insert(bin).second) {
+        exception_journal.push_back({bin, site_table->exception_sites[bin]});
     }
-    return exception_sites[bin];
+    return site_table->exception_sites[bin];
 }
 
 void ARG::restore_histories() {
     for (auto it = history_journal.rbegin(); it != history_journal.rend(); ++it) {
         auto &[n, pos, s] = *it;
-        if (s == 0) {
-            n->write_state(pos, 0);
-        } else {
-            n->set_site(pos, s);
-        }
+        site_of(pos).set(n, (int) s);
     }
-    for (auto &[pos, existed, rows] : row_journal) {
-        if (existed) {
-            mutations[pos] = move(rows);
-        } else {
-            mutations.erase(pos);
-        }
+    for (auto &[pos, rows] : row_journal) {
+        site_of(pos).rows = move(rows);
     }
     for (auto &[bin, list] : exception_journal) {
-        exception_sites[bin] = move(list);
+        site_table->exception_sites[bin] = move(list);
     }
     for (auto it = rate_journal.rbegin(); it != rate_journal.rend(); ++it) {
-        auto &[pos, existed, v] = *it;
-        if (existed) {
-            site_rate[pos] = v;
-        } else {
-            site_rate.erase(pos);
-        }
+        site_of(it->first).rate = it->second;
     }
     keep_histories();
 }
 
 void ARG::keep_histories() {
-    for (auto &e : exception_journal) {
-        exception_journaled[e.first] = 0;
-    }
+    exception_journaled.clear();
     exception_journal.clear();
     rate_journal.clear();
     history_journal.clear();
@@ -730,6 +712,7 @@ void ARG::detach_histories() {
     bool stale = true;
     vector<pair<double, int>> listed;
     for (int i = get_index(start); i < get_index(end); i++) {
+        check_stop();
         double x = coordinates[i];
         while (on != removed_branches.end() and on->first <= x) {
             ro = on->second;
@@ -756,10 +739,10 @@ void ARG::detach_histories() {
             listed.push_back({*mut_it, -1});
             ++mut_it;
         }
-        listed.insert(listed.end(), exception_sites[i].begin(), exception_sites[i].end());
+        listed.insert(listed.end(), site_table->exception_sites[i].begin(), site_table->exception_sites[i].end());
         for (auto &[pos, base] : listed) {
             column_below(flat, t, pos, nullptr, below);
-            unsigned mask = query_mask(d, below, pos, base);
+            unsigned mask = query_mask(t, d, below, pos, base);
             Join_case c = join_case(flat, t, below, bo, to, d, mask != 0, unit);
             if (!c.query and (c.kind == E2 or c.anchor < 0)) {
                 continue;
@@ -794,7 +777,7 @@ void ARG::detach_histories() {
                 vector<Node *> chain;
                 if (up != root.get()) {
                     Node *top = c.anchor >= 0 ? flat.parents[c.anchor].first : flat.parents[t.top].first;
-                    for (Node *v = up; ; v = flat.parents[v->flat_index].second) {
+                    for (Node *v = up; ; v = flat.parents[t.index_of(v)].second) {
                         chain.push_back(v);
                         if (v == top) {
                             break;
@@ -817,7 +800,7 @@ void ARG::detach_histories() {
             }
             rows.erase(remove_if(rows.begin(), rows.end(), [&](const Mutation_row &r) { return find(drop.begin(), drop.end(), r.branch) != drop.end(); }), rows.end());
             bool back = base >= 0 and none_of(rows.begin(), rows.end(), [](const Mutation_row &r) { return !is_root_row(r); });
-            bool subtree = !d->is_sample and below[d->flat_index] > 0;
+            bool subtree = !d->is_sample and below[t.index_of(d)] > 0;
             if (model.continuous_gamma() and (back or (rows.empty() and !subtree))) {
                 journal_rate(pos, 0.0, false);
             }
@@ -831,9 +814,6 @@ void ARG::detach_histories() {
                 }
                 vector<pair<double, int>> &ex = journal_exceptions(i);
                 ex.erase(lower_bound(ex.begin(), ex.end(), make_pair(pos, -1)));
-            }
-            if (rows.empty()) {
-                mutations.erase(pos);
             }
         }
     }
@@ -893,7 +873,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
     auto chain_from = [&](Node *top) {
         chain.clear();
         if (top != pn) {
-            for (Node *v = bn.upper_node; ; v = flat.parents[v->flat_index].second) {
+            for (Node *v = bn.upper_node; ; v = flat.parents[t.index_of(v)].second) {
                 chain.push_back(v);
                 if (v == top) {
                     break;
@@ -1083,7 +1063,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
         }
         pick.assign(taken.begin(), taken.end());
         chosen.clear();
-        const vector<pair<double, int>> &ex = exception_sites[bin];
+        const vector<pair<double, int>> &ex = site_table->exception_sites[bin];
         long long index = 0;
         size_t next = 0;
         for (auto &range : g.ranges) {
@@ -1155,6 +1135,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
         }
     };
     for (bin = get_index(start); bin < get_index(end); bin++) {
+        check_stop();
         double x = coordinates[bin];
         while (nn != added.end() and nn->first <= x) {
             rn = nn->second;
@@ -1193,26 +1174,24 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
             listed.push_back({*mut_it, -1});
             ++mut_it;
         }
-        listed.insert(listed.end(), exception_sites[bin].begin(), exception_sites[bin].end());
+        listed.insert(listed.end(), site_table->exception_sites[bin].begin(), site_table->exception_sites[bin].end());
         for (auto &[p, base] : listed) {
             pos = p;
             column_below(flat, t, pos, nullptr, below);
-            unsigned mask = query_mask(d, below, pos, base);
+            unsigned mask = query_mask(t, d, below, pos, base);
             Join_case c = join_case(flat, t, below, bn, tn, d, mask != 0, unit_bin);
             if (!c.query and (c.kind == E2 or c.anchor < 0)) {
                 continue;
             }
             Join_case co = join_case(flat, t, below, bo, to, d, mask != 0, unit_bin);
-            if (base >= 0 and c.query and c.anchor >= 0 and only_replaced_changes(mutations.at(pos), base, c, co, bn, bo, pos)) {
+            if (base >= 0 and c.query and c.anchor >= 0 and only_replaced_changes(site_of(pos).rows, base, c, co, bn, bo, pos)) {
                 replaced.push_back({pos, base});
                 continue;
             }
             double rate = 1;
             if (model.continuous_gamma()) {
-                auto it = site_rate.find(pos);
-                if (it != site_rate.end()) {
-                    rate = it->second;
-                } else {
+                rate = site_of(pos).rate;
+                if (rate == 0) {
                     rate = draw_rate(model.alpha, model.alpha);
                     journal_rate(pos, rate, true);
                 }
@@ -1266,7 +1245,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
         pattern_groups(bin, n_forced, history_groups);
         for (Pattern_group &g : history_groups) {
             column_below(flat, t, x, &g.forced, below);
-            bool data = d->is_sample ? !g.forced[d->index] : below[d->flat_index] > 0;
+            bool data = d->is_sample ? !g.forced[d->index] : below[t.index_of(d)] > 0;
             Join_case c = join_case(flat, t, below, bn, tn, d, data, unit);
             if (!c.query and !(c.kind == ROOT and c.anchor >= 0)) {
                 continue;
@@ -1333,9 +1312,7 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
             Join_case c = join_case(flat, t, below, bn, tn, d, true, unit), co = join_case(flat, t, below, bo, to, d, true, unit);
             const Joint_terms &J = joint_terms(c, co, bn, tn, bo, to, unit*data_length(flat, t, below), unit);
             int b = unknown ? -1 : base;
-            vector<Mutation_row> &rows = journal_rows(pos);
-            rows.clear();
-            mutations.erase(pos);
+            journal_rows(pos).clear();
             mark_states(-1);
             if (model.continuous_gamma()) {
                 journal_rate(pos, 0.0, false);
@@ -1348,98 +1325,232 @@ void ARG::attach_histories(map<double, Branch> &joins, map<double, Branch> &adde
 }
 
 void ARG::mark_informed(map<double, vector<Mutation_row>> &state) {
-    Flat_tree flat;
-    Tree_order t;
-    vector<int> below;
-    auto r_it = recombinations.begin();
-    bool stale = true;
-    for (auto &[pos, rows] : state) {
-        while (r_it != recombinations.end() and r_it->first <= pos) {
-            flat.forward_update(r_it->second);
-            ++r_it;
-            stale = true;
+    vector<Walk_part> parts = walk_parts();
+    parallel((int) parts.size(), [&](int, int i) {
+        Walk_part &w = parts[i];
+        Flat_tree &flat = w.flat;
+        Tree_order t;
+        vector<int> below;
+        auto r_it = w.first;
+        bool stale = true;
+        for (auto it = state.lower_bound(w.lo); it != state.end() and it->first < w.hi; ++it) {
+            double pos = it->first;
+            while (r_it != recombinations.end() and r_it->first <= pos) {
+                flat.forward_update(r_it->second);
+                ++r_it;
+                stale = true;
+            }
+            if (stale) {
+                t.assign(flat, root.get());
+                stale = false;
+            }
+            column_below(flat, t, pos, nullptr, below);
+            int total = below[t.top];
+            for (Mutation_row &r : it->second) {
+                int k = t.index_of(r.branch.lower_node);
+                r.informed = is_root_row(r) or (below[k] > 0 and below[k] < total);
+            }
         }
-        if (stale) {
-            t.assign(flat, root.get());
-            stale = false;
-        }
-        column_below(flat, t, pos, nullptr, below);
-        int total = below[t.top];
-        for (Mutation_row &r : rows) {
-            int k = r.branch.lower_node->flat_index;
-            r.informed = is_root_row(r) or (below[k] > 0 and below[k] < total);
-        }
-    }
+    });
 }
 
-void ARG::redraw_histories(map<double, vector<Mutation_row>> &out, bool state) {
-    if (!state) {
-        out.clear();
-    }
+void ARG::redraw_histories() {
+    struct Part_copy {
+        vector<pair<Node *, Node *>> parents;
+        vector<double> lengths;
+        vector<int> up, tree_at = {0}, top;
+        vector<double> unit, P;
+        vector<int> tree, below;
+        vector<Msg> msg;
+        vector<Site *> sites;
+
+        void clear() {
+            parents.clear();
+            lengths.clear();
+            up.clear();
+            tree_at.assign(1, 0);
+            top.clear();
+            unit.clear();
+            P.clear();
+            tree.clear();
+            below.clear();
+            msg.clear();
+            sites.clear();
+        }
+    };
+    struct Set_state {
+        Site *site;
+        Node *node;
+        int state;
+    };
     Flat_tree flat;
     Tree_order t;
     Peel p;
-    vector<int> st, below;
+    vector<int> st;
     vector<pair<double, int>> path;
-    auto r_it = recombinations.begin();
-    auto mut_it = mutation_sites.lower_bound(0);
-    bool stale = true;
     int S = model.states;
-    for (int i = 0; i < bin_num; i++) {
-        double x0 = coordinates[i], x1 = coordinates[i + 1];
-        while (r_it != recombinations.end() and r_it->first <= x0) {
-            flat.forward_update(r_it->second);
-            ++r_it;
-            stale = true;
-        }
-        if (stale) {
-            t.assign(flat, root.get());
-            stale = false;
-        }
-        double unit = penalty*thetas[i]/(x1 - x0);
-        if (!state) {
-            for (auto &e : exception_sites[i]) {
-                out[e.first] = mutations.at(e.first);
-            }
-        }
-        for (; *mut_it < x1; ++mut_it) {
-            double pos = *mut_it;
-            column_below(flat, t, pos, nullptr, below);
-            if (below[t.top] == 0) {
+    auto draw = [&](double u, const int *below, Site &site, vector<Set_state> *later) {
+        vector<Mutation_row> &rows = site.rows;
+        rows.clear();
+        draw_states(flat, t, u, p, st);
+        const double *P = edge_transitions(model, flat, u, p);
+        for (int k = 0; k < (int) flat.parents.size(); k++) {
+            if (below[k] == 0) {
                 continue;
             }
-            double u = unit*column_rate(pos);
-            peel_site(flat, t, u, pos, p);
-            vector<Mutation_row> &rows = out[pos];
-            rows.clear();
-            draw_states(flat, t, u, p, st);
-            const double *P = edge_transitions(model, flat, u, p);
-            for (int k = 0; k < (int) flat.parents.size(); k++) {
-                if (below[k] == 0) {
-                    continue;
-                }
-                Node *lower = flat.parents[k].first, *upper = flat.parents[k].second;
-                if (k == t.top) {
-                    rows.push_back({Branch(lower, upper), st[k], 1, lower->time});
-                    continue;
-                }
-                model.sample_path(st[t.up[k]], st[k], u*flat.lengths[k], P[S*S*k + S*st[t.up[k]] + st[k]], path);
-                for (auto &[tau, next] : path) {
-                    rows.push_back({Branch(lower, upper), next, 0, upper->time - tau/u});
-                }
-            }
-            if (!state) {
+            Node *lower = flat.parents[k].first, *upper = flat.parents[k].second;
+            if (k == t.top) {
+                rows.push_back({Branch(lower, upper), st[k], 1, lower->time});
                 continue;
             }
-            for (int k = 0; k < (int) flat.parents.size(); k++) {
-                Node *n = flat.parents[k].first;
-                if (below[k] > 0 and !n->is_sample) {
-                    n->set_site(pos, 1 << st[k]);
+            model.sample_path(st[t.up[k]], st[k], u*flat.lengths[k], P[S*S*k + S*st[t.up[k]] + st[k]], path);
+            for (auto &[tau, x] : path) {
+                rows.push_back({Branch(lower, upper), x, 0, upper->time - tau/u});
+            }
+        }
+        for (int k = 0; k < (int) flat.parents.size(); k++) {
+            Node *n = flat.parents[k].first;
+            if (below[k] > 0 and !n->is_sample) {
+                if (later == nullptr) {
+                    site.set(n, 1 << st[k]);
+                } else {
+                    later->push_back({&site, n, 1 << st[k]});
                 }
             }
         }
+    };
+    if (threads == 1) {
+        vector<int> below;
+        auto r_it = recombinations.begin();
+        auto mut_it = mutation_sites.lower_bound(0);
+        bool stale = true;
+        for (int i = 0; i < bin_num; i++) {
+            double x0 = coordinates[i], x1 = coordinates[i + 1];
+            while (r_it != recombinations.end() and r_it->first <= x0) {
+                flat.forward_update(r_it->second);
+                ++r_it;
+                stale = true;
+            }
+            if (stale) {
+                t.assign(flat, root.get());
+                stale = false;
+            }
+            double unit = penalty*thetas[i]/(x1 - x0);
+            for (; *mut_it < x1; ++mut_it) {
+                double pos = *mut_it;
+                column_below(flat, t, pos, nullptr, below);
+                if (below[t.top] == 0) {
+                    continue;
+                }
+                double u = unit*column_rate(pos);
+                peel_site(flat, t, u, pos, p);
+                draw(u, below.data(), site_of(pos), nullptr);
+            }
+        }
+        if (model.continuous_gamma()) {
+            History_statistics s;
+            history_statistics(s);
+            redraw_rates(s);
+        }
+        return;
     }
-    if (state and model.continuous_gamma()) {
+    vector<Walk_part> parts = walk_parts(fine_parts());
+    int B = (int) parts.size();
+    vector<Part_copy> copies(2*wave_parts());
+    vector<vector<Set_state>> later(wave_parts());
+    auto prepare = [&](int b0, int b1) {
+        parallel(b1 - b0, [&](int, int j) {
+            Walk_part &w = parts[b0 + j];
+            Part_copy &c = copies[(b0 + j) % copies.size()];
+            Flat_tree &flat = w.flat;
+            Tree_order t;
+            Peel pw;
+            vector<int> below;
+            auto r_it = w.first;
+            bool stale = true, stored = false;
+            int i = (int) (lower_bound(coordinates.begin(), coordinates.begin() + bin_num, w.lo) - coordinates.begin());
+            auto mut_it = mutation_sites.lower_bound(coordinates[i]);
+            for (; i < bin_num and coordinates[i] < w.hi; i++) {
+                double x0 = coordinates[i], x1 = coordinates[i + 1];
+                while (r_it != recombinations.end() and r_it->first <= x0) {
+                    flat.forward_update(r_it->second);
+                    ++r_it;
+                    stale = true;
+                }
+                if (stale) {
+                    t.assign(flat, root.get());
+                    stale = false;
+                    stored = false;
+                }
+                double unit = penalty*thetas[i]/(x1 - x0);
+                for (; *mut_it < x1; ++mut_it) {
+                    double pos = *mut_it;
+                    column_below(flat, t, pos, nullptr, below);
+                    if (below[t.top] == 0) {
+                        continue;
+                    }
+                    if (!stored) {
+                        c.parents.insert(c.parents.end(), flat.parents.begin(), flat.parents.end());
+                        c.lengths.insert(c.lengths.end(), flat.lengths.begin(), flat.lengths.end());
+                        c.up.insert(c.up.end(), t.up.begin(), t.up.end());
+                        c.tree_at.push_back((int) c.up.size());
+                        c.top.push_back(t.top);
+                        stored = true;
+                    }
+                    Site *site = &site_table->sites[Node::site_index(pos)];
+                    double u = unit*(model.continuous_gamma() ? site->rate : 1.0);
+                    peel_site(flat, t, u, pos, pw);
+                    const double *P = edge_transitions(model, flat, u, pw);
+                    c.P.insert(c.P.end(), P, P + model.states*model.states*flat.parents.size());
+                    c.msg.insert(c.msg.end(), pw.msg.begin(), pw.msg.end());
+                    c.sites.push_back(site);
+                    c.unit.push_back(u);
+                    c.tree.push_back((int) c.top.size() - 1);
+                    c.below.insert(c.below.end(), below.begin(), below.end());
+                }
+            }
+        });
+    };
+    int W = wave_parts();
+    prepare(0, min(B, W));
+    for (int b0 = 0; b0 < B; b0 += W) {
+        int b1 = min(B, b0 + W), b2 = min(B, b1 + W);
+        thread next([&, b1, b2]() { prepare(b1, b2); });
+        for (int j = b0; j < b1; j++) {
+            Part_copy &c = copies[j % copies.size()];
+            int tree = -1, at = 0;
+            for (size_t s = 0; s < c.sites.size(); s++) {
+                if (c.tree[s] != tree) {
+                    tree = c.tree[s];
+                    int lo = c.tree_at[tree], hi = c.tree_at[tree + 1];
+                    flat.parents.assign(c.parents.begin() + lo, c.parents.begin() + hi);
+                    flat.lengths.assign(c.lengths.begin() + lo, c.lengths.begin() + hi);
+                    flat.touch();
+                    t.up.assign(c.up.begin() + lo, c.up.begin() + hi);
+                    t.top = c.top[tree];
+                }
+                int nb = (int) flat.parents.size();
+                double u = c.unit[s];
+                p.msg.assign(c.msg.begin() + at, c.msg.begin() + at + nb);
+                p.trans.resize(1);
+                p.trans[0].stamp = flat.stamp;
+                p.trans[0].model = model.stamp;
+                p.trans[0].unit = u;
+                p.trans[0].P.assign(c.P.begin() + (size_t) S*S*at, c.P.begin() + (size_t) S*S*(at + nb));
+                draw(u, c.below.data() + at, *c.sites[s], &later[j - b0]);
+                at += nb;
+            }
+            c.clear();
+        }
+        next.join();
+        parallel(b1 - b0, [&](int, int j) {
+            for (Set_state &x : later[j]) {
+                x.site->set(x.node, x.state);
+            }
+            later[j].clear();
+        });
+    }
+    if (model.continuous_gamma()) {
         History_statistics s;
         history_statistics(s);
         redraw_rates(s);
@@ -1447,89 +1558,158 @@ void ARG::redraw_histories(map<double, vector<Mutation_row>> &out, bool state) {
 }
 
 void ARG::history_statistics(History_statistics &s) {
+    typedef array<double, max_states + 1> Group_count;
+    struct Part_statistics {
+        History_statistics counts;
+        vector<tuple<double, int, int>> terms;
+        vector<double> rates;
+    };
     s = History_statistics();
-    Flat_tree flat;
-    Tree_order t;
-    vector<int> below;
-    vector<tuple<int, double, int>> pieces;
-    auto r_it = recombinations.begin();
-    auto mut_it = mutation_sites.lower_bound(0);
-    bool stale = true;
     int S = model.states, n_forced = forced_size();
-    for (int i = 0; i < bin_num; i++) {
-        double x0 = coordinates[i], x1 = coordinates[i + 1];
-        while (r_it != recombinations.end() and r_it->first <= x0) {
-            flat.forward_update(r_it->second);
-            ++r_it;
-            stale = true;
-        }
-        if (stale) {
-            t.assign(flat, root.get());
-            stale = false;
-        }
-        double unit = penalty*thetas[i]/(x1 - x0);
-        pattern_groups(i, n_forced, history_groups);
-        for (Pattern_group &g : history_groups) {
-            column_below(flat, t, x0, &g.forced, below);
-            if (below[t.top] == 0) {
-                continue;
+    build_gaps();
+    int W = fold_wave_parts();
+    vector<Part_statistics> out(2*W);
+    auto statistics = [&](Walk_part &w, Part_statistics &o) {
+        bool first = w.lo == 0;
+        History_statistics &h = first ? s : o.counts;
+        Flat_tree &flat = w.flat;
+        Tree_order t;
+        vector<int> below;
+        vector<tuple<int, double, int>> pieces;
+        vector<Pattern_group> groups;
+        vector<char> forced;
+        auto r_it = w.first;
+        bool stale = true;
+        int i = (int) (lower_bound(coordinates.begin(), coordinates.begin() + bin_num, w.lo) - coordinates.begin());
+        auto mut_it = mutation_sites.lower_bound(coordinates[i]);
+        for (; i < bin_num and coordinates[i] < w.hi; i++) {
+            double x0 = coordinates[i], x1 = coordinates[i + 1];
+            while (r_it != recombinations.end() and r_it->first <= x0) {
+                flat.forward_update(r_it->second);
+                ++r_it;
+                stale = true;
             }
-            array<double, max_states + 1> &n = s.groups[unit*data_length(flat, t, below)];
-            for (int b = 0; b < S; b++) {
-                n[b] += g.count[b];
+            if (stale) {
+                t.assign(flat, root.get());
+                stale = false;
             }
-            n[S] += g.unknown;
-        }
-        auto column = [&](double pos) {
-            column_below(flat, t, pos, nullptr, below);
-            if (below[t.top] == 0) {
-                return;
-            }
-            Column_statistics c;
-            c.pos = pos;
-            array<double, max_states> credit = {};
-            pieces.clear();
-            for (const Mutation_row &r : mutations.at(pos)) {
-                if (is_root_row(r)) {
-                    s.root[r.state] += 1;
-                } else {
-                    pieces.push_back({r.branch.lower_node->flat_index, -r.time, r.state});
+            double unit = penalty*thetas[i]/(x1 - x0);
+            pattern_groups(i, n_forced, groups, forced);
+            for (int k = 0; k < (int) groups.size(); k++) {
+                Pattern_group &g = groups[k];
+                column_below(flat, t, x0, &g.forced, below);
+                if (below[t.top] == 0) {
+                    continue;
+                }
+                double key = unit*data_length(flat, t, below);
+                Group_count &n = h.groups[key];
+                for (int b = 0; b < S; b++) {
+                    n[b] += g.count[b];
+                }
+                n[S] += g.unknown;
+                if (!first) {
+                    o.terms.push_back({key, i, k});
                 }
             }
-            sort(pieces.begin(), pieces.end());
-            for (int k = 0; k < (int) flat.parents.size(); k++) {
-                if (t.up[k] >= 0 and below[k] > 0) {
-                    credit[node_state(flat.parents[k].second, pos)] += flat.lengths[k];
+            auto column = [&](double pos) {
+                column_below(flat, t, pos, nullptr, below);
+                if (below[t.top] == 0) {
+                    return;
+                }
+                int table = Node::site_index(pos);
+                const Site &site = table >= 0 ? site_table->sites[table] : site_table->bins[get_index(pos)].at(pos);
+                Column_statistics c;
+                c.pos = pos;
+                array<double, max_states> credit = {};
+                pieces.clear();
+                for (const Mutation_row &r : site.rows) {
+                    if (is_root_row(r)) {
+                        h.root[r.state] += 1;
+                    } else {
+                        pieces.push_back({t.index_of(r.branch.lower_node), -r.time, r.state});
+                    }
+                }
+                sort(pieces.begin(), pieces.end());
+                for (int k = 0; k < (int) flat.parents.size(); k++) {
+                    if (t.up[k] >= 0 and below[k] > 0) {
+                        credit[node_state(site, flat.parents[k].second)] += flat.lengths[k];
+                    }
+                }
+                int k = -1, x = -1;
+                for (auto &[j, minus_time, next] : pieces) {
+                    if (j != k) {
+                        k = j;
+                        x = node_state(site, flat.parents[k].second);
+                    }
+                    double below_change = -minus_time - flat.parents[k].first->time;
+                    credit[x] -= below_change;
+                    credit[next] += below_change;
+                    h.changes[x][next] += 1;
+                    x = next;
+                }
+                c.changes = (int) pieces.size();
+                double rate = model.continuous_gamma() ? site.rate : 1.0;
+                for (int a = 0; a < S; a++) {
+                    c.time[a] = unit*credit[a];
+                    if (first) {
+                        s.time[a] += rate*c.time[a];
+                    }
+                }
+                if (!first) {
+                    o.rates.push_back(rate);
+                }
+                h.columns.push_back(c);
+            };
+            while (*mut_it < x1) {
+                column(*mut_it);
+                ++mut_it;
+            }
+            for (auto &e : site_table->exception_sites[i]) {
+                column(e.first);
+            }
+        }
+    };
+    in_waves(fine_parts(), [&](int, int j, Walk_part &w) { statistics(w, out[j]); }, nullptr, 1, [&](int, int set) {
+        vector<Pattern_group> groups;
+        vector<char> forced;
+        for (int j = set*W; j < set*W + W; j++) {
+            Part_statistics &o = out[j];
+            vector<double> replay;
+            for (auto &[key, n] : o.counts.groups) {
+                if (!s.groups.emplace(key, n).second) {
+                    replay.push_back(key);
                 }
             }
-            int k = -1, x = -1;
-            for (auto &[j, minus_time, next] : pieces) {
-                if (j != k) {
-                    k = j;
-                    x = node_state(flat.parents[k].second, pos);
+            int bin = -1;
+            for (size_t x = 0; x < o.terms.size() and !replay.empty(); x++) {
+                auto &[key, i, k] = o.terms[x];
+                if (binary_search(replay.begin(), replay.end(), key)) {
+                    if (i != bin) {
+                        pattern_groups(i, n_forced, groups, forced);
+                        bin = i;
+                    }
+                    Group_count &n = s.groups[key];
+                    for (int b = 0; b < S; b++) {
+                        n[b] += groups[k].count[b];
+                    }
+                    n[S] += groups[k].unknown;
                 }
-                double below_change = -minus_time - flat.parents[k].first->time;
-                credit[x] -= below_change;
-                credit[next] += below_change;
-                s.changes[x][next] += 1;
-                x = next;
             }
-            c.changes = (int) pieces.size();
-            double rate = column_rate(pos);
             for (int a = 0; a < S; a++) {
-                c.time[a] = unit*credit[a];
-                s.time[a] += rate*c.time[a];
+                s.root[a] += o.counts.root[a];
+                for (int b = 0; b < S; b++) {
+                    s.changes[a][b] += o.counts.changes[a][b];
+                }
             }
-            s.columns.push_back(c);
-        };
-        while (*mut_it < x1) {
-            column(*mut_it);
-            ++mut_it;
+            for (size_t k = 0; k < o.counts.columns.size(); k++) {
+                for (int a = 0; a < S; a++) {
+                    s.time[a] += o.rates[k]*o.counts.columns[k].time[a];
+                }
+                s.columns.push_back(o.counts.columns[k]);
+            }
+            o = Part_statistics();
         }
-        for (auto &e : exception_sites[i]) {
-            column(e.first);
-        }
-    }
+    });
 }
 
 static double group_statistics_term(const Site_model &m, const History_statistics &s, bool unknown) {
@@ -1589,7 +1769,7 @@ void ARG::redraw_rates(const History_statistics &s) {
         for (int a = 0; a < model.states; a++) {
             T -= model.rate(a, a)*c.time[a];
         }
-        site_rate[c.pos] = draw_rate(model.alpha + c.changes, model.alpha + T);
+        site_of(c.pos).rate = draw_rate(model.alpha + c.changes, model.alpha + T);
     }
 }
 
@@ -1598,9 +1778,8 @@ void ARG::load_histories() {
     for (const Read_row &r : read_rows) {
         by_site[r.pos].push_back(r);
     }
-    mutations.clear();
-    exception_sites.assign(bin_num, {});
-    exception_journaled.assign(bin_num, 0);
+    site_table->exception_sites.assign(bin_num, {});
+    exception_journaled.clear();
     Flat_tree flat;
     Tree_order t;
     vector<int> below, st;
@@ -1643,18 +1822,22 @@ void ARG::load_histories() {
                 }
             }
         }
+        Site &site = site_of(x);
         for (int k = 0; k < nb; k++) {
             Node *n = flat.parents[k].first;
             if (below[k] > 0 and !n->is_sample) {
-                n->set_site(x, 1 << st[k]);
+                site.set(n, 1 << st[k]);
             }
             if (below[k] > 0 and n->is_sample) {
                 leaf = k;
             }
         }
         if (!mutation_sites.count(x)) {
-            exception_sites[get_index(x)].push_back({x, column_base.empty() ? st[leaf] : column_base[(size_t) x]});
+            site_table->exception_sites[get_index(x)].push_back({x, column_base.empty() ? st[leaf] : column_base[(size_t) x]});
         }
-        mutations[x] = rows;
+        site.rows = rows;
+    }
+    for (auto &[x, v] : read_rates) {
+        site_of(x).rate = v;
     }
 }
