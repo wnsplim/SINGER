@@ -310,7 +310,7 @@ void Sampler::iterative_start() {
         write_log((int) arg.sample_nodes.size(), "initial_thread");
         int placed = (int) arg.sample_nodes.size();
         if ((placed & (placed - 1)) == 0 or it == ordered_sample_nodes.end()) {
-            sweep_samples();
+            sweep_samples(threader);
         }
     }
     arg.resample_genotypes();
@@ -325,8 +325,7 @@ void Sampler::iterative_start() {
     write_output(output_prefix + "_start_" + to_string(sample_index) + ".bin");
 }
 
-void Sampler::sweep_samples() {
-    Threader_smc threader = Threader_smc(bsp_c, tsp_q);
+void Sampler::sweep_samples(Threader_smc &threader) {
     vector<Node *> nodes(arg.sample_nodes.begin(), arg.sample_nodes.end());
     for (Node *n : nodes) {
         random_engine.seed(random_seed);

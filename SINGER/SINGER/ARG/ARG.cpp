@@ -151,7 +151,7 @@ void ARG::add_new_node(double t, bool sample) {
 
 Tree ARG::get_tree_at(double x) {
     if (anchor_step == 0) {
-        anchor_step = max(8, (int) sqrt((double) recombinations.size()));
+        anchor_step = max(8, (int) min(sqrt((double) recombinations.size()), (double) sample_nodes.size()));
         anchor_dirty.push_back({0, (double) INT_MAX});
     }
     if (!anchor_dirty.empty()) {
@@ -174,7 +174,7 @@ Tree ARG::get_tree_at(double x) {
 
 void ARG::anchors_changed(double lo, double hi) {
     if (lo <= 0 and hi >= INT_MAX) {
-        anchor_step = max(8, (int) sqrt((double) recombinations.size()));
+        anchor_step = max(8, (int) min(sqrt((double) recombinations.size()), (double) sample_nodes.size()));
     }
     anchors.erase(anchors.lower_bound(lo), anchors.upper_bound(hi));
     anchor_dirty.push_back({lo, hi});

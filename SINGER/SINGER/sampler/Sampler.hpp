@@ -206,7 +206,7 @@ public:
 
     void iterative_start();
 
-    void sweep_samples();
+    void sweep_samples(Threader_smc &threader);
 
     void start_summary(bool resume);
 
